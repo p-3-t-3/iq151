@@ -76,21 +76,29 @@
   /* přetažení souboru na obrazovku */
   .stage.drag .crt { outline: 2px dashed var(--brass); outline-offset: 6px; }
 
-  /* ---- pod obrazovkou: celá obrazovka + stav ---- */
-  .under { display: flex; align-items: center; gap: 12px; }
-  .status { font-size: 12px; opacity: .8; display: flex; align-items: center; gap: 8px; min-height: 16px; white-space: nowrap; }
-  .led {
-    display: inline-block; width: 9px; height: 9px; border-radius: 50%;
-    background: #3a4136; flex: none;
+  /* ---- pod obrazovkou: kompaktní lišta ovládání obrazu ----
+     Funkce s více volbami (barva…) = rozbalovací seznam, zap/vyp = tlačítko. */
+  .scrbar { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+  .ctl {
+    height: 30px; display: inline-flex; align-items: center; gap: 6px;
+    background: #3a4136; color: var(--phos); border: 1px solid var(--edge); border-radius: 7px;
+    padding: 0 12px; font-family: inherit; font-size: 12px; letter-spacing: 1px; cursor: pointer;
   }
-  .led.on { background: #7dff7d; box-shadow: 0 0 8px #7dff7d; }
+  .ctl:hover { background: #47503f; color: var(--brass); }
+  .ctl[aria-pressed="true"] { box-shadow: inset 0 0 0 1px rgba(201,162,75,.5); color: var(--brass); }
+  .ctl:focus-visible, .ctl.pick:focus-within { outline: 1px solid rgba(201,162,75,.6); outline-offset: 1px; }
+  .ctl.pick { padding: 0 6px 0 10px; }
+  .ctl .chip { width: 10px; height: 14px; border-radius: 2px; flex: none; box-shadow: inset 0 0 0 1px rgba(0,0,0,.5); }
+  .ctl .chip.lines { background: repeating-linear-gradient(to bottom, #c8e0c8 0 2px, #000 2px 4px); }
+  .ctl.pick select {
+    appearance: none; -webkit-appearance: none; background: transparent; border: 0; color: inherit;
+    font: inherit; letter-spacing: inherit; cursor: pointer; outline: none; padding: 0 16px 0 0;
+    background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+    background-position: right 5px center, right 1px center; background-size: 4px 4px; background-repeat: no-repeat;
+  }
+  .ctl.pick select option { background: var(--panel); color: var(--phos); }
   #keydebug { grid-column: 1; font-size: 11px; color: var(--accent); white-space: pre-wrap; margin: 0; }
 
-  #fullscreen {
-    background: #3a4136; color: var(--phos); border: 1px solid var(--edge); border-radius: 7px;
-    padding: 9px 16px; font-family: inherit; font-size: 12px; letter-spacing: 1px; cursor: pointer;
-  }
-  #fullscreen:hover { background: #47503f; color: var(--brass); }
 
   /* ---- ovládací sloupec ---- */
   .rail {
@@ -188,6 +196,19 @@
   .sound-hint:hover, .sound-hint:focus-visible { background: #000; border-color: var(--phos); outline: none; }
   @keyframes sound-hint-pulse { 50% { border-color: var(--accent); box-shadow: none; } }
   @media (prefers-reduced-motion: reduce) { .sound-hint { animation: none; } }
+  /* hláška přes obraz — stejný vzhled jako .sound-hint, ale nahoře a bez pulzování */
+  .toast {
+    position: absolute; left: 50%; top: 24px; transform: translateX(-50%); z-index: 3;
+    max-width: calc(100% - 40px); width: max-content; text-align: center;
+    background: rgba(0,0,0,.82); color: var(--phos);
+    border: 1px solid var(--brass); border-radius: 6px; padding: 8px 14px;
+    font-size: 13px; letter-spacing: 1px; cursor: pointer;
+    box-shadow: 0 0 18px rgba(201,162,75,.25);
+    animation: toast-in .2s ease-out;
+  }
+  .toast[hidden] { display: none; }
+  @keyframes toast-in { from { opacity: 0; transform: translate(-50%, -6px); } }
+  @media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
   .hexinfo a { color: var(--accent); }
   .hexinfo a:hover { color: var(--brass); }
 
@@ -202,19 +223,6 @@
   #reset:hover { color: var(--danger); box-shadow: inset 0 0 0 1px rgba(217,139,95,.4); }
 
   /* obraz — scanlines */
-  .palette { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
-  .swatch {
-    display: flex; align-items: center; gap: 10px; cursor: pointer; text-align: left;
-    background: var(--bay); border: 1px solid var(--edge); border-radius: 8px; padding: 7px 10px;
-    color: var(--phos); font-family: inherit;
-  }
-  .swatch:hover { background: var(--bay-hi); }
-  .swatch.on { box-shadow: inset 0 0 0 1px rgba(201,162,75,.5); }
-  .swatch .chips { display: flex; gap: 3px; flex: none; }
-  .swatch .chips i { width: 12px; height: 16px; border-radius: 2px; display: block; box-shadow: inset 0 0 0 1px rgba(0,0,0,.5); }
-  .swatch .chips i.lines { background: repeating-linear-gradient(to bottom, #c8e0c8 0 2px, #000 2px 4px); }
-  .swatch .lbl { font-size: 11px; letter-spacing: 1px; opacity: .8; }
-  .swatch.on .lbl { color: var(--brass); opacity: 1; }
 
   .note { font-size: 10px; line-height: 1.5; opacity: .5; margin: 0; }
 
@@ -271,13 +279,19 @@
           <canvas id="scanlines" width="1" height="512" aria-hidden="true"></canvas>
         </div>
         <button id="sound-hint" class="sound-hint" type="button" hidden>🔇 Zvuk je vypnutý · zapnete ho kliknutím</button>
+        <!-- krátké hlášky (páska, chyby): nahoře přes obraz, po chvíli zmizí; klik = zavřít -->
+        <div id="status" class="toast" role="status" aria-live="polite" title="Kliknutím zavřít" hidden></div>
       </div>
     </div>
 
-    <!-- POD OBRAZOVKOU: celá obrazovka + stav -->
-    <div class="under">
-      <button id="fullscreen" type="button" title="Přepnout na celou obrazovku (nebo dvojklik na obraz)">⛶ Celá obrazovka</button>
-      <span class="status"><span class="led" id="led"></span><span id="status">start…</span></span>
+    <!-- POD OBRAZOVKOU: ovládání obrazu (vpravo, jako u přehrávačů videa) -->
+    <div class="under scrbar" role="toolbar" aria-label="Obraz">
+      <label class="ctl pick" title="Barva stínítka">
+        <i class="chip" id="display-chip" aria-hidden="true"></i>
+        <select id="display-color" aria-label="Barva stínítka"></select>
+      </label>
+      <button type="button" class="ctl" id="btn-scanlines" aria-pressed="true" title="Řádkování obrazu (scanlines)"><i class="chip lines" aria-hidden="true"></i>Scanlines</button>
+      <button type="button" class="ctl" id="fullscreen" title="Přepnout na celou obrazovku (nebo dvojklik na obraz)">⛶ Celá obrazovka</button>
     </div>
 
     <!-- OVLÁDACÍ SLOUPEC -->
@@ -423,15 +437,6 @@
         </div>
       </div>
 
-      <div class="grp">
-        <span class="label">Obraz</span>
-        <div class="palette" id="display">
-          <button type="button" class="swatch on" id="btn-scanlines" aria-pressed="true">
-            <span class="chips"><i class="lines"></i></span><span class="lbl">Scanlines</span>
-          </button>
-        </div>
-      </div>
-
       <p class="note">BR (přerušení běžícího programu) je tlačítko vedle PAUZA.</p>
       <p class="note">Přepnutí video či grafického modulu simuluje výměnu při vypnutém napájení a resetuje počítač. Dvojitá šířka znaků VIDEO 64 zatím není implementována.</p>
     </div>
@@ -449,7 +454,7 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/iq151.js":           "./src/iq151.js?v=9",
+      "./src/iq151.js":           "./src/iq151.js?v=11",
       "./src/intel8080.js":       "./src/intel8080.js?v=8",
       "./src/i8259.js":           "./src/i8259.js?v=8",
       "./src/intel_hex.js":       "./src/intel_hex.js?v=12",
@@ -460,10 +465,14 @@
       "./src/iq151_keyboard.js":  "./src/iq151_keyboard.js?v=9",
       "./src/iq151_char_map.js":  "./src/iq151_char_map.js?v=8",
       "./src/iq151_module.js":    "./src/iq151_module.js?v=8",
-      "./src/iq151_grafik.js":    "./src/iq151_grafik.js?v=8"
+      "./src/iq151_grafik.js":    "./src/iq151_grafik.js?v=8",
+      "./src/iq151_reader.js":    "./src/iq151_reader.js?v=1",
+      "./src/iq151_sdrom.js":     "./src/iq151_sdrom.js?v=2",
+      "./src/i8255.js":           "./src/i8255.js?v=2",
+      "./src/sd_card.js":         "./src/sd_card.js?v=1"
     }
   }
   </script>
-  <script type="module" src="./web.js?v=16"></script>
+  <script type="module" src="./web.js?v=21"></script>
 </body>
 </html>

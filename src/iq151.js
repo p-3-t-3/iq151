@@ -5,6 +5,7 @@ import { Basic6Module, BasicGModule } from './iq151_module.js';
 import { IQGrafik } from './iq151_grafik.js';
 import { Tape, KHZ_HALF } from './iq151_tape.js';
 import { SdRom } from './iq151_sdrom.js';
+import { TapeReader } from './iq151_reader.js';
 
 // IQ 151 hardware model: CPU, 8255, 8259, video and optional ROM module.
 export class IQ151 {
@@ -18,6 +19,8 @@ export class IQ151 {
     this.monitor = null;
     this.module = null;
     this.sdrom = null;
+    this.reader = null;   // snímač děrné pásky (STAPER) s vloženým programem
+    this.readerPending = null;
     this.ioLog = [];
     this.soundLog = [];
     this._lastSoundBit = 0;
@@ -56,6 +59,54 @@ export class IQ151 {
   detachSdRom() {
     this.sdrom = null;
   }
+  // Nahraje Intel HEX jako skutečné IQ: text jde jako děrná páska přes snímač
+  // (STAPER, porty F8–FB) a čte ho zavaděč monitoru F3BA (jádro příkazu L).
+  // Vícestupňový HEX si další stupně čte svým zavaděčem (titulek, průběh…).
+  // Zavaděč se spustí, až monitor doběhne start a čeká v klidu (ne uprostřed
+  // RESETu ani obsluhy přerušení). Po dočtení se vrátí původní zařízení
+  // v (0003) a porty zase patří SD-ROM. Vrací false, když monitor zavaděč na
+  // F3BA nemá.
+  streamHex(data, { cps = 0, onDone = null } = {}) {
+    const m = this.monitor;
+    if (!m || m[0x3ba] !== 0xdb || m[0x3bb] !== 0xf8) return false;
+    const bytes = typeof data === 'string' ? Uint8Array.from(data, c => c.charCodeAt(0) & 0xff) : data;
+    this.reader = null;
+    this.readerPending = { bytes, cps, onDone, since: this.cpu.cycles };
+    this._readerStart();
+    return true;
+  }
+  // Monitor je po startu v klidu: překrytí ROM zrušeno, 8259 nastavený, žádné
+  // rozpracované přerušení, přerušení povolená a CPU v ROM monitoru.
+  _monitorIdle() {
+    return !this.resetOverlay && this.pic.initialized && this.pic.isr === 0 && this.cpu.inte && this.cpu.pc >= 0xf000;
+  }
+  _readerStart() {
+    const p = this.readerPending;
+    if (!p) return;
+    // běžící program monitor nepustí: po 1 s se zavaděč spustí i tak
+    const late = this.cpu.cycles - p.since > this.clockHz && !this.resetOverlay && this.pic.isr === 0;
+    if (!this._monitorIdle() && !late) return;
+    this.readerPending = null;
+    const r = this.reader = new TapeReader(p.bytes, { now: () => this.cpu.cycles, clockHz: this.clockHz, cps: p.cps });
+    r.init();
+    r.iobyte = this.ram[3];
+    r.onDone = p.onDone;
+    this.ram[3] = (this.ram[3] & ~0x0c) | 0x04;   // čtečka = STAPER
+    r.ourIobyte = this.ram[3];
+    const cpu = this.cpu;
+    cpu.push(0xf1d4);          // návrat do monitoru (příkazová smyčka)
+    cpu.push(0x0000);          // posun adres pro zavaděč (jako L bez parametru)
+    cpu.pc = 0xf3ba; cpu.halted = false;
+  }
+  get readerBusy() { return !!(this.reader || this.readerPending); }
+  _readerCheck() {
+    const r = this.reader;
+    if (!r || !r.finished(this.clockHz)) return;   // 1 s bez čtení
+    this.reader = null;
+    // (0003) vrátit, jen když ho program nepoužil pro sebe
+    if (this.ram[3] === r.ourIobyte) this.ram[3] = r.iobyte;
+    if (r.onDone) r.onDone();
+  }
   reset() {
     this.ram.fill(0); this.vram.fill(0); if(this.grafik) this.grafik.reset();
     this.tape.rebase(this.cpu.cycles, 0);   // čítač taktů se nuluje, páska běží plynule dál
@@ -68,6 +119,7 @@ export class IQ151 {
     this.lastWallMs=null;this.tstateRemainder=0;this.irqCount=0;this.irqTstates=0;
     this.tapePc0=0; this.tapeLatched=0; this.tapeNextB=0;
     this.tape.setMotor(false, 0); this.tape.level = 0;
+    this.reader = null; this.readerPending = null;
     if(this.sdrom) this.sdrom.reset();
   }
   // Magnetofon. Relé motoru = PC1, data ven = PC0 (jen když je dolní půlka C výstup).
@@ -172,6 +224,7 @@ export class IQ151 {
     if(port>=0x84 && port<=0x87) return this.ppiRead(port-0x84);
     if(port===0x88 || port===0x89) return this.pic.read(port-0x88);
     if(port===0xd4 && this.grafik) return this.grafik.read(port);
+    if(port>=0xf8 && port<=0xfb && this.reader) return this.reader.ioRead(port);
     if(port>=0xf8 && port<=0xfb && this.sdrom) return this.sdrom.ioRead(port);
     if (port>=0xfc) return this.video==='VIDEO64' ? 0xfe : 0xff;
     return 0xff;
@@ -193,6 +246,7 @@ export class IQ151 {
     }
     else if(port===0x88 || port===0x89) this.pic.write(port-0x88,value);
     else if(port>=0xd0 && port<=0xd4 && this.grafik) this.grafik.write(port,value);
+    else if(port>=0xf8 && port<=0xfb && this.reader) this.reader.ioWrite(port,value);
     else if(port>=0xf8 && port<=0xfb && this.sdrom) this.sdrom.ioWrite(port,value);
     else if(port>=0xfc && this.video==='VIDEO64') this.video64DoubleWidthEnabled=!!(value&1);
   }
@@ -211,6 +265,8 @@ export class IQ151 {
       while(chunk<next){const cycles=this.cpu.step();chunk+=cycles;}
       executed+=chunk;
       if(this.sdrom) this.sdrom.pump();
+      if(this.readerPending) this._readerStart();
+      if(this.reader) { this.reader.pump(); this._readerCheck(); }
       this.irqTstates+=chunk;
       while(this.irqTstates>=period){this.irqTstates-=period;this.pic.request(6);this.irqCount++;}
     }
