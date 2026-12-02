@@ -1,7 +1,7 @@
 // Modul SD-ROM (porty F8–FB, 8255). Port SDRom.java z Java emulátoru IQ 151.
 // Java emuluje ATmegu modulu vláknem; tady je to generátor (function*): každé `yield`
 // je místo, kde vlákno čeká na IQ. pump() generátor posouvá, dokud dělá postup.
-import { I8255, PP } from './i8255.js';
+import { I8255, PORT as PP } from './i8255.js';
 import { LOADER_NAME, splitPath } from './sd_card.js';
 
 const BUF = 4096;          // nBufferSize
@@ -61,17 +61,17 @@ export class SdRom {
 
   // ---- strana CPU (porty F8–FB) ----------------------------------------
   ioRead(port) {
-    const r = this.pio.cpuRead(port - 0xf8);
+    const r = this.pio.read(port - 0xf8);
     this.pump();
     return r;
   }
 
   ioWrite(port, value) {
     const reg = port - 0xf8;
-    if (reg === PP.CWR) {
+    if (reg === PP.CTRL) {
       // změna směru toku dat: počkat, až SD-ROM dokončí svou část (v Javě blokuje CPU)
       if (value === 180) for (let i = 0; i < 1000 && this.bSdromIn; i++) this.pump();
-      this.pio.cpuWrite(reg, value);
+      this.pio.write(reg, value);
       if (value === 129) for (let i = 0; i < 1000 && !this.bSdromIn; i++) this.pump();
       // sekvence 14, 13 = IQ chce ukládat soubor (přerušení ATmegy)
       if (!this.bSav && value === 14) this.bSav = true;
@@ -79,7 +79,7 @@ export class SdRom {
         if (!this.saveInterrupt) this.saveInterrupt = this._prijemSouboru();
       } else this.bSav = false;
     } else {
-      this.pio.cpuWrite(reg, value);
+      this.pio.write(reg, value);
     }
     this.pump();
   }
@@ -90,9 +90,9 @@ export class SdRom {
   // Java: m.yield() na začátku — IQ má dostat šanci provést svůj zápis CWR (180) dřív, než SD-ROM pošle první bajt.
   *_portOutput() {
     yield 'handoff';
-    this.pio.cpuWrite(PP.CWR, 180);
-    this.pio.cpuWrite(PP.CWR, 9);
-    this.pio.cpuWrite(PP.CWR, 5);
+    this.pio.write(PP.CTRL, 180);
+    this.pio.write(PP.CTRL, 9);
+    this.pio.write(PP.CTRL, 5);
     this.ops++;
   }
 
@@ -101,21 +101,21 @@ export class SdRom {
     while (this.now() - t < SD_LATENCY_CYCLES) yield;
   }
 
-  _sendByte(c) { this.pio.peripheralWriteByte(PP.A, c & 0xff); this.ops++; }
-  _sendStrobe(v) { this.pio.peripheralChangeBit(PP.C, 4, v === 1); this.ops++; }
-  _isAck() { return this.pio.peripheralReadBit(PP.C, 5); }
-  _sendOutAck(v) { this.pio.peripheralChangeBit(PP.C, 2, v === 1); this.ops++; }
-  _isOutStrobe() { return this.pio.peripheralReadBit(PP.C, 1); }
+  _sendByte(c) { this.pio.input(PP.A, c & 0xff); this.ops++; }
+  _sendStrobe(v) { this.pio.setPin(4, v === 1); this.ops++; }
+  _isAck() { return this.pio.pin(5); }
+  _sendOutAck(v) { this.pio.setPin(2, v === 1); this.ops++; }
+  _isOutStrobe() { return this.pio.pin(1); }
 
   // Čte 1 bajt z IQ (bit-bang). Vrací bajt přes `yield*`.
   *_readByte() {
     this._blink();
-    if (this.bit2status === 0) { this.pio.peripheralChangeBit(PP.C, 2, false); this.bit2status = 1; }
-    else { this.pio.peripheralChangeBit(PP.C, 2, true); this.bit2status = 0; }
+    if (this.bit2status === 0) { this.pio.setPin(2, false); this.bit2status = 1; }
+    else { this.pio.setPin(2, true); this.bit2status = 0; }
     this.ops++;
     while (this._isAck() === (this.bit5status === 1)) yield;
     this.bit5status = this.bit5status === 0 ? 1 : 0;
-    return this.pio.peripheralReadByte(PP.A);
+    return this.pio.pins(PP.A);
   }
 
   // Standardní přenos modul → IQ (mód 2). `buf` má za posledním bajtem nulu (jako v Javě).
@@ -264,7 +264,7 @@ export class SdRom {
       this._blink();
       while (this._isOutStrobe()) yield;      // čekám, až IQ připraví data
       this._sendOutAck(0);
-      const b = this.pio.peripheralReadByte(PP.B);
+      const b = this.pio.pins(PP.B);
       if (b !== 0) {                          // jen nenulové bajty
         tail.unshift(b); tail.length = 13;
         bytes.push(b);
