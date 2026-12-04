@@ -48,7 +48,7 @@ Testováno: skutečný resetový skok 0000 -> F818, vypnutí resetového mapová
 Omezení: Porty 8255/8259 zatím pouze minimální registry bez přesné emulace časování a přerušení; klávesnice není implementována. Zobrazení používá přímé čtení znakové RAM, potřebuje prohlížečové ověření polohy a polarity znaků. Při výpisu zatím nelze zadávat příkazy. Cykly zatím nejsou synchronizované s reálnými 2 MHz; cíl této fáze je funkční inicializace monitoru.
 
 ## Phase 2: 8255 keyboard
-8255 mode-0 port directions/BSR and 8x8 active-low keyboard scan. Key positions derived from supplied reference emulator.jar original key mappings. Run `node test/ppi.mjs`. PIC/8259 interrupts are not implemented.
+8255 mode-0 port directions/BSR and 8x8 active-low keyboard scan. Key positions are derived from the monitor's own keyboard routine (`F8C9`, code table at `F927`). Run `node test/ppi.mjs`. PIC/8259 interrupts are not implemented.
 
 ## Phase 3: 8259 and real-time IRQ6
 
@@ -60,10 +60,9 @@ Omezení: Porty 8255/8259 zatím pouze minimální registry bez přesné emulace
 
 ## Phase 3.2 browser keyboard regression fix
 
-Browser `KeyboardEvent.keyCode` uses 13 for Enter and 8 for Backspace,
-while the original Java keyboard map uses 10 and 127 respectively.
-`IQ151.setKey()` translates these codes before accessing the 8x8 matrix.
-No ROM, CPU, PIC, PPI, or screen logic was changed.
+`IQ151.setKey(code)` takes an IQ key code from the monitor's table (ASCII for
+letters, digits and space; 13 = CR, 1Dh = DEL). Browser special keys are mapped
+by `KeyboardEvent.key` (`SPECIAL_KEYS` in `src/iq151_keyboard.js`).
 
 Verified with `node test/keymap_regression.mjs`: typing `XA55` and Enter
 stores `55h` at RAM `0023h`; the monitor display is not cleared.
@@ -81,11 +80,11 @@ Run from project root: `python3 -m http.server 8000` and open `http://localhost:
 
 ## Phase 4.1: Host keyboard characters and SHIFT line
 
-- Web keyboard events use `event.key` (resulting character), not bare `keyCode`, for printable characters. Mapping is extracted from the reference Java smart keyboard's `keyPressDecodeByChar`, including 95 printable ASCII characters.
+- Web keyboard events use `event.key` (resulting character), not bare `keyCode`, for printable characters. The character-to-key map (95 printable ASCII characters) is computed from the monitor's key table and its SHIFT rule (`F8FE`: codes below 40h XOR 10h, 40h and above XOR 20h).
 - `SHIFT` is an active-low **PC4 input of the 8255**, not a key in the 8×8 matrix. Also mapped PC5/6/7 for CTRL/FA/FB.
-- Original Java smart-keyboard letter-case translation was inverted relative to actual BASIC 6 behavior (it entered `print`, causing BASIC error 21); the browser adapter swaps alphabetic Shift *only*, based on executing `10 PRINT "!$"`/`RUN` on the original ROM. The matrix and PC4 signal remain physical.
+- For letters the browser adapter uses the host SHIFT key, not the host letter case, so plain typing gives uppercase as on the real IQ. The matrix and PC4 signal remain physical.
 - `event.code` tracks physical key releases even if the Shift state changes while a key is down.
-- Existing `setKey(numericKeyCode, pressed)` API remains for legacy tests. New browser path is `setBrowserKey(event, pressed)`.
+- `setKey(iqCode, pressed)` is used by tests; the browser path is `setBrowserKey(event, pressed)`.
 - No changes to CPU, ROM, 8259, timer or BASIC module. Non-ASCII national/dead keys need a separate localization policy; this phase covers printable ASCII.
 
 Run `node test/keychars.mjs` plus previous test scripts.
@@ -139,7 +138,7 @@ CPU, 8255, 8259, ROMs, BASIC and video are unchanged.
 - Web selector now switches between VIDEO 32 and VIDEO 64, reconstructing the machine (power-off module change) and keeping the BASIC6/monitor ROM selector.
 - VIDEO 64 has **2 KiB of video RAM at E800–EFFF**, 64 columns × 32 rows and returns `FEh` on inputs `FCh–FFh`. VIDEO 32 has 1 KiB at EC00–EFFF, 32 columns × 32 rows and returns `FFh` on these ports.
 - Writes `OUT FCh–FFh` on VIDEO 64 set the module's double-width-enable latch (bit 0). **The actual control-character-based double-width rendering is not implemented yet**; it should be a separate stage with its own reference tests.
-- The 512×256 browser raster currently uses the `chars.bin` bundled with the Java reference emulator, rendering each character as an 8×8 cell, as the Java emulation does. Fidelity to a distinct physical VIDEO 64 character-generator EPROM has not been verified.
+- The 512×256 browser raster uses the `chars.bin` character-generator image (third-party, see `THIRD_PARTY.md`), rendering each character as an 8×8 cell. Fidelity to a distinct physical VIDEO 64 character-generator EPROM has not been verified.
 - Boot behavior is not patched: stock monitor discovers VIDEO64, puts `64` into RAM `001Fh`, sets the video pointer to `E800h`, detects BASIC 6 and enters `READY`.
 - `node test/video64.mjs` verifies both memory maps, port detection, the latch, ROM boot, BASIC startup, raster dimensions and **real BASIC 6 `10 PRINT 42` / `RUN` in VIDEO64**. All previous regression tests also pass.
 - Timing/CPU/8255/8259/keyboard remain unchanged.
@@ -157,3 +156,9 @@ Run the project server normally (`python3 -m http.server 8000`) and select `VIDE
   interrupts, timings, BASIC, font, or text geometry.
 - `node test/video64.mjs` checks unchanged logical geometry and precise 2×
   vertical scanline duplication, in addition to monitor and BASIC boot tests.
+
+## Licence
+
+Kód emulátoru: MIT, viz [LICENSE](LICENSE). Obrazy ROM a EPROM, znakový generátor, programy, kazety
+a naskenované manuály jsou materiál třetích stran a licence MIT se na ně nevztahuje, viz
+[THIRD_PARTY.md](THIRD_PARTY.md). Java emulátor IQ 151 posloužil jen jako technická reference.

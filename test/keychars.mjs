@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import {IQ151} from '../src/iq151.js';
-import {CHAR_MATRIX} from '../src/iq151_char_map.js';
+import {CHAR_MATRIX} from '../src/iq151_keyboard.js';
 const iq=new IQ151();
 iq.loadMonitor(new Uint8Array(fs.readFileSync(new URL('../roms/Monitor-std.rom',import.meta.url))));
 iq.loadBasic6(new Uint8Array(fs.readFileSync(new URL('../modules/Basic6.rom',import.meta.url))));

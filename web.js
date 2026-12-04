@@ -7,13 +7,12 @@ import { installIntelHex, installIntelHexPaced } from './src/intel_hex.js';
 import { parseProgram } from './src/iq151_program.js';
 import { tapeToWav, wavToTape, cswToTape } from './src/iq151_tape.js';
 import { displayGeometry, rasterizeComposite } from './src/iq151_video.js';
-import { IqSound } from './src/iq151_sound.js';
+import { SpeakerAudio } from './src/iq151_speaker.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
 const ctx = canvas.getContext('2d', { alpha: false });
 const status = $('status');
-const led = $('led');
 const pauseBtn = $('pause');
 
 // ----------------------------------------------------------------------------
@@ -102,16 +101,14 @@ if (!monitor || monitor.length !== 4096) { monitorId = 'std'; monitor = await lo
 const basic6 = await load('./modules/Basic6.rom');
 const basicG = await load('./modules/BasicG.rom');
 const basicG2 = await load('./modules/BasicG2.rom');
-const sound = new IqSound();
-
-// Web Audio smí začít až po gestu uživatele a po skrytí / návratu karty se musí probudit.
-// Do prvního kliknutí / klávesy je ticho a přes obraz svítí hláška (jako SORD M5).
+// Reproduktor. Prohlížeč pustí zvuk až po kliknutí nebo klávese, do té doby
+// přes obraz svítí hláška. Po návratu na kartu se kontext znovu rozběhne.
+const speaker = new SpeakerAudio();
 let userGestured = false;
-function wakeAudio() { userGestured = true; sound.ensureStarted(); }
-window.addEventListener('pointerdown', wakeAudio);
-window.addEventListener('keydown', wakeAudio);
-window.addEventListener('focus', () => sound.wake());
-document.addEventListener('visibilitychange', () => sound.wake());
+function wakeAudio() { userGestured = true; speaker.unlock(); }
+for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, wakeAudio);
+window.addEventListener('focus', () => speaker.resume());
+document.addEventListener('visibilitychange', () => speaker.resume());
 
 // --- segmentové přepínače ---
 function segment(id, onChange) {
@@ -142,7 +139,7 @@ const grafikSelector = (() => {
   return sel;
 })();
 const moduleSelector = segment('module', () => { attachSelectedModule(); resetMachine(); });
-const ramSelector = segment('ram', rebuildMachine);
+const ramSelector = segment('ram', rebuildMachine);   // 32 / 64 kB, mění se jen s přestavbou stroje
 
 let iq;
 function attachSelectedModule() {
@@ -153,11 +150,9 @@ function attachSelectedModule() {
 }
 function createMachine() {
   const old = iq;
-  iq = new IQ151({
-    video: videoSelector.value,
-    grafik: grafikSelector.value === 'grafik',
-    ramKB: Number(ramSelector.value),
-  });
+  const config = { video: videoSelector.value, ramKB: +ramSelector.value };
+  config.grafik = grafikSelector.value === 'grafik';
+  iq = new IQ151(config);
   if (old) iq.adoptTape(old);     // kazeta zůstává v magnetofonu i po výměně modulů
   iq.loadMonitor(monitor);
   attachSelectedModule();
@@ -165,23 +160,19 @@ function createMachine() {
 }
 function rebuildMachine() { createMachine(); resetMachine(); }
 
-// --- zvuk ---
-const sndBtn = document.getElementById('sound');
-if (sndBtn) {
-  sndBtn.addEventListener('click', () => {
-    wakeAudio();
-    const on = !sound.enabled;
-    sound.setEnabled(on);
-    sndBtn.classList.toggle('on', on);
-    sndBtn.setAttribute('aria-pressed', String(on));
-    sndBtn.textContent = on ? '🔊 ZVUK' : '🔇 ZVUK';
-  });
-}
+// --- tlačítko ZVUK ---
+$('sound')?.addEventListener('click', e => {
+  const btn = e.currentTarget;
+  wakeAudio();
+  speaker.setEnabled(!speaker.enabled);
+  btn.setAttribute('aria-pressed', String(speaker.enabled));
+  btn.textContent = (speaker.enabled ? '🔊' : '🔇') + ' ZVUK';
+});
 
 // Barva stínítka — IQ 151 se připojovalo k černobílé televizi nebo monitoru; výchozí je bílá.
 const DISPLAY_COLORS = {
   white: { label: 'Bílá',          on: [255, 255, 255], off: [0, 0, 0], css: '#ffffff' },
-  green: { label: 'Zelený fosfor', on: [51, 255, 102],  off: [0, 0, 0], css: '#33ff66' },
+  green: { label: 'Zelená',        on: [51, 255, 102],  off: [0, 0, 0], css: '#33ff66' },
   amber: { label: 'Jantar',        on: [255, 176, 0],   off: [0, 0, 0], css: '#ffb000' },
 };
 let displayColor = 'white';
@@ -222,19 +213,19 @@ function tick(now = performance.now()) {
       do { iq.advanceWallTime(20); ms += 20; }
       while (iq.tape.running && ms < TURBO_MAX * Math.max(elapsed, 1) && performance.now() - t0 < TURBO_BUDGET_MS);
       turboSpeed = elapsed > 0 ? 0.8 * turboSpeed + 0.2 * (ms / elapsed) : turboSpeed;
-      iq.drainSound(); sound.skip(iq.cpu.cycles);
+      speaker.skipTo(iq.cpu.cycles, iq.takeSpeakerEvents());   // v turbu ticho
     } else {
       turboSpeed = 0;
       iq.advanceWallTime(elapsed);
-      sound.feed(iq.drainSound(), iq.cpu.cycles, iq.clockHz);
+      speaker.push(iq.takeSpeakerEvents(), iq.cpu.cycles, iq.clockHz);
     }
     if (iq.tape.atEnd(iq.cpu.cycles)) { iq.tapeStop(); note('■ konec nahrávky na kazetě'); }
-    draw();
-    if (tapeNote && now > tapeNoteUntil) tapeNote = '';
-    status.textContent = tapeNote || `běží · PC ${h4(iq.cpu.pc)}`;
+    draw();   // obraz po každém úseku běhu
     if (diag) { frameMs.push(elapsed); if (frameMs.length > 60) frameMs.shift(); const avg = frameMs.reduce((a, b) => a + b, 0) / frameMs.length; diag.textContent = `PC=${h4(iq.cpu.pc)} INTE=${+iq.cpu.inte} IRQ#=${iq.irqCount} PIC irr=${iq.pic.irr.toString(16)} isr=${iq.pic.isr.toString(16)} imr=${iq.pic.imr.toString(16)} init=${+iq.pic.initialized} [0006]=${iq.ram[6].toString(16)} frame≈${avg.toFixed(1)}ms max=${Math.max(...frameMs).toFixed(0)}ms held=${[...iq.keyboard.held.keys()].join(',') || '-'}`; }
-    status.title = `CPU T=${iq.cpu.cycles}  ROM overlay=${iq.resetOverlay ? 'on' : 'off'}  RAM=${iq.ram.length/1024}kB  Module=${moduleSelector.value}  Video=${iq.video}  GRAFIK=${iq.grafik ? 'installed' : 'absent'}`;
   }
+  // Krátká hláška pod obrazovkou (páska, chyby) — i během pauzy, pak zmizí.
+  if (tapeNote && now > tapeNoteUntil) tapeNote = '';
+  if (status.textContent !== tapeNote) { status.textContent = tapeNote; status.hidden = !tapeNote; }
   updateTape();
   updateSoundHint();
   requestAnimationFrame(tick);
@@ -242,8 +233,6 @@ function tick(now = performance.now()) {
 function setPaused(p) {
   paused = p; lastTime = performance.now();
   pauseBtn.textContent = paused ? '▶ BĚH' : '⏸ PAUZA';
-  led.classList.toggle('on', !paused);
-  if (paused) status.textContent = 'pauza';
 }
 const focusScreen = () => canvas.focus({ preventScroll: true });
 function resetMachine() { iq.reset(); setPaused(false); focusScreen(); }
@@ -276,7 +265,7 @@ romSelect.addEventListener('change', async () => {
   const id = romSelect.value;
   if (!MONITORS[id]) return;
   try { await useMonitor(await load('./roms/' + MONITORS[id]), id); }
-  catch (e) { status.textContent = `monitor nelze načíst: ${e.message}`; romSelect.value = monitorId; }
+  catch (e) { note(`monitor nelze načíst: ${e.message}`); romSelect.value = monitorId; }
   focusScreen();
 });
 async function loadMonitorFile(file) {
@@ -285,7 +274,7 @@ async function loadMonitorFile(file) {
     romFileOpt.textContent = file.name; romFileOpt.hidden = false;
     await useMonitor(image, 'file');
   } catch (e) {
-    status.textContent = `ROM ${file.name}: ${e.message}`;
+    note(`ROM ${file.name}: ${e.message}`);
     romSelect.value = monitorId;
     if (monitorId !== 'file') romFileOpt.hidden = true;
   }
@@ -411,6 +400,23 @@ async function runProgram() {
     if (!prog.bytes.some(([a]) => a === entry)) {
       hexInfo(`Start ${h4(entry)}h neleží v nahraném programu. Vyber adresu uvnitř programu.`); return false;
     }
+    // HEX se startem ze souboru: jako na skutečném IQ, přes snímač děrné pásky
+    // a zavaděč monitoru. Vícestupňový HEX si další části čte sám (titulek,
+    // průběh). Jinak (HEXBIN, BIN, vlastní START) přímý zápis do paměti.
+    if (prog.kind === 'HEX' && prog.explicitEntry && entry === selectedHex.entry) {
+      const name = selectedFile.name;
+      const started = iq.streamHex(selectedFile.data, {
+        onDone: () => { console.info('HEX ze snímače dočten:', name); hexInfo(`${name}: nahráno ze snímače a spuštěno. RESET obsah RAM smaže.`); },
+      });
+      if (started) {
+        console.info('HEX přes snímač STAPER:', name);
+        iq.keyboard.reset();
+        setPaused(false);
+        hexInfo(`${name}: nahrávám přes snímač děrné pásky (STAPER)…`);
+        focusScreen();
+        return true;
+      }
+    }
     const staged = prog.steps?.some(s => s.call !== undefined);
     let loaded;
     if (staged) {
@@ -435,6 +441,7 @@ const MODE_TEXT = { stop: 'stojí', play: 'přehrává', rec: 'nahrává' };
 const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 let tapeShown = '', tapeNote = '', tapeNoteUntil = 0;
 const note = msg => { tapeNote = msg; tapeNoteUntil = performance.now() + 8000; };
+status.addEventListener('click', () => { tapeNote = ''; focusScreen(); });
 function updateTape() {
   const tape = iq.tape, now = iq.cpu.cycles;
   const pos = tape.seconds(now), len = Math.max(tape.length / iq.clockHz, tape.mode === 'rec' ? pos : 0);
@@ -523,9 +530,9 @@ window.addEventListener('beforeunload', e => { if (iq.tape.dirty) { e.preventDef
 // --- hláška: zvuk čeká na kliknutí ---
 const soundHint = $('sound-hint');
 function updateSoundHint() {
-  const st = sound.ctx?.state;
-  const blocked = sound.enabled && !paused && !document.hidden
-    && (!userGestured || (st && st !== 'running' && st !== 'closed'));
+  const st = speaker.state;
+  const blocked = speaker.enabled && !paused && !document.hidden
+    && (!userGestured || (st !== 'none' && st !== 'running' && st !== 'closed'));
   if (soundHint.hidden === blocked) soundHint.hidden = !blocked;
 }
 soundHint.addEventListener('click', () => { wakeAudio(); soundHint.blur(); focusScreen(); });
@@ -534,22 +541,15 @@ soundHint.addEventListener('click', () => { wakeAudio(); soundHint.blur(); focus
 function applyDisplayColor(id) {
   if (!DISPLAY_COLORS[id]) return;
   displayColor = id;
-  document.querySelectorAll('#display .swatch[data-color]').forEach(s =>
-    s.classList.toggle('on', s.dataset.color === id));
+  colorSelect.value = id;
+  $('display-chip').style.background = DISPLAY_COLORS[id].css;
   try { localStorage.setItem('iq151.color', id); } catch {}
   draw();   // překresli hned, i když je stroj pozastavený
 }
+const colorSelect = $('display-color');
 {
-  const box = $('display');
-  for (const [id, c] of Object.entries(DISPLAY_COLORS)) {
-    const b = document.createElement('button');
-    b.type = 'button';
-    b.className = 'swatch';
-    b.dataset.color = id;
-    b.innerHTML = `<span class="chips"><i style="background:${c.css}"></i><i style="background:#000"></i></span><span class="lbl">${c.label}</span>`;
-    b.addEventListener('click', () => applyDisplayColor(id));
-    box.insertBefore(b, $('btn-scanlines'));
-  }
+  for (const [id, c] of Object.entries(DISPLAY_COLORS)) colorSelect.add(new Option(c.label, id));
+  colorSelect.addEventListener('change', () => { applyDisplayColor(colorSelect.value); focusScreen(); });
   let saved = null;
   try { saved = localStorage.getItem('iq151.color'); } catch {}
   applyDisplayColor(DISPLAY_COLORS[saved] ? saved : 'white');
@@ -559,7 +559,6 @@ function applyDisplayColor(id) {
 const scanBtn = $('btn-scanlines');
 function setScanlines(on) {
   crt.classList.toggle('no-scanlines', !on);
-  scanBtn.classList.toggle('on', on);
   scanBtn.setAttribute('aria-pressed', String(on));
   try { localStorage.setItem('iq151.scanlines', on ? '1' : '0'); } catch {}
 }
@@ -669,9 +668,13 @@ const waitMs = ms => new Promise(r => setTimeout(r, ms));
     await applyNeeds({ ...normalizeNeeds(entry?.needs), ...normalizeNeeds(fromUrl) });
     if (cass) await insertTape(cass.file, cass.data);
     if (prog && selectProgram(prog.file, prog.data)) {
-      hexInfo(`${catalogWarn}Čekám na start monitoru, pak spustím ${prog.file}…`);
-      await waitMs(2000);
+      // HEX přes snímač si na start monitoru počká sám, přímý zápis do paměti ne
+      const streamed = selectedHex.kind === 'HEX' && selectedHex.explicitEntry;
+      if (!streamed) {
+        hexInfo(`${catalogWarn}Čekám na start monitoru, pak spustím ${prog.file}…`);
+        await waitMs(2000);
+      } else if (catalogWarn) note(catalogWarn);
       runProgram();
     }
-  } catch (e) { status.textContent = `chyba parametrů URL: ${e.message}`; }
+  } catch (e) { note(`chyba parametrů URL: ${e.message}`); }
 })();

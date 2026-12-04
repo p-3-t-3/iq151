@@ -1,355 +1,256 @@
-// Intel 8255 (PIO) včetně módů 1 a 2 — pro modul SD-ROM (porty F8–FB).
-// Převod z Pio8255.java (autor Roman Borik, GPLv3) z Java emulátoru IQ 151.
-// Strana CPU: cpuWrite / cpuRead. Strana periferie (SD-ROM): peripheral*.
-// Registry portu C: bity 0–7 podle módu (viz datasheet 8255).
+// Intel 8255A — programovatelné paralelní rozhraní (PPI), módy 0, 1 a 2.
+//
+// Napsáno nově podle katalogového listu Intel 8255A; nevychází z jiné implementace.
+// Licence: MIT (viz LICENSE).
+//
+// Model pracuje na úrovni vývodů:
+//   strana CPU         read(reg), write(reg, value)        reg 0 = A, 1 = B, 2 = C, 3 = řídicí slovo
+//   strana periferie   pins(port)      co obvod právě vysílá na vývody portu (A, B, C)
+//                      pin(bit)        úroveň jednoho vývodu portu C (true = H)
+//                      input(port, v)  úrovně, které periferie přivádí na vstupy portu A / B / C
+//                      setPin(bit, h)  úroveň jednoho vstupního vývodu portu C (STB, ACK…), hrany se vyhodnotí
+//   přerušení          intrA, intrB    výstupy INTR; onIntr(group, level) se volá při změně
+//
+// INTR je podle katalogového listu úrovňová podmínka:
+//   vstup:  INTR = STB = H  a  IBF = H  a  INTE   (shodí ho čtení portu, protože tím zmizí IBF)
+//   výstup: INTR = ACK = H  a  OBF = H (buffer prázdný)  a  INTE   (shodí ho zápis, protože OBF = L)
+// Zapnutí INTE při prázdném výstupním bufferu tedy INTR nastaví hned — na to spoléhá
+// např. monitor IQ 151 (děrovač čeká na PC0 = INTR_B).
+//
+// Vývody portu C v módech 1 a 2 (podle katalogového listu):
+//   skupina A, mód 1 vstup:   PC4 = STB_A (vstup, aktivní L), PC5 = IBF_A, PC3 = INTR_A; INTE_A = BSR PC4
+//   skupina A, mód 1 výstup:  PC7 = OBF_A (aktivní L), PC6 = ACK_A (vstup, aktivní L), PC3 = INTR_A; INTE_A = BSR PC6
+//   skupina A, mód 2:         PC7 OBF_A, PC6 ACK_A, PC5 IBF_A, PC4 STB_A, PC3 INTR_A; INTE1 = BSR PC6, INTE2 = BSR PC4
+//   skupina B, mód 1 vstup:   PC2 = STB_B, PC1 = IBF_B, PC0 = INTR_B; INTE_B = BSR PC2
+//   skupina B, mód 1 výstup:  PC1 = OBF_B (aktivní L), PC2 = ACK_B, PC0 = INTR_B; INTE_B = BSR PC2
+// Ostatní bity portu C jsou obyčejné vstupy / výstupy podle bitů D3 (PC4–7) a D0 (PC0–3) řídicího slova.
 
-export const PP = { A: 0, B: 1, C: 2, CWR: 3 };
+export const PORT = { A: 0, B: 1, C: 2, CTRL: 3 };
 
-const CWR_MASK = 0x80;
-const GA_MODE = 0x60, GA_MODE0 = 0x00, GA_MODE1 = 0x20, GA_MODE2 = 0x40;
-const PORTA_DIR = 0x10, PORTA_INP = 0x10, PORTA_OUT = 0x00;
-const PORTCH_DIR = 0x08, PORTCH_INP = 0x08, PORTCH_OUT = 0x00;
-const GB_MODE = 0x04, GB_MODE0 = 0x00, GB_MODE1 = 0x04;
-const PORTB_DIR = 0x02, PORTB_INP = 0x02, PORTB_OUT = 0x00;
-const PORTCL_DIR = 0x01, PORTCL_INP = 0x01, PORTCL_OUT = 0x00;
-
-const BASIC_CWR = CWR_MASK | GA_MODE0 | PORTA_INP | PORTCH_INP | GB_MODE0 | PORTB_INP | PORTCL_INP;
-
-// Signály portu C v módech 1 a 2
-const STBA = 4, IBFA = 5, OBFA = 7, ACKA = 6, INTRA = 3;
-const INTEA_IN = 4, INTEA_OUT = 6;
-const STBB = 2, IBFB = 1, OBFB = 1, ACKB = 2, INTRB = 0;
-const m = b => 1 << b;
-const STBA_M = m(STBA), IBFA_M = m(IBFA), OBFA_M = m(OBFA), ACKA_M = m(ACKA), INTRA_M = m(INTRA);
-const INTEAIN_M = m(INTEA_IN), INTEAOUT_M = m(INTEA_OUT);
-const STBB_M = m(STBB), IBFB_M = m(IBFB), OBFB_M = m(OBFB), ACKB_M = m(ACKB), INTRB_M = m(INTRB);
-const INTEB_M = m(2);
+const bit = n => 1 << n;
 
 export class I8255 {
-  constructor() { this.reset(); }
-
-  reset() {
-    this.CWR = 0; this.InBufferA = 0; this.InLatchA = 0; this.OutLatchA = 0;
-    this.InBufferB = 0; this.InLatchB = 0; this.OutLatchB = 0;
-    this.InBufferC = 0; this.OutLatchC = 0;
-    this.InteAin = false; this.InteAout = false; this.InteB = false;
-    this.cpuWrite(PP.CWR, BASIC_CWR);
-    this.InLatchA = 0; this.InLatchB = 0;
+  constructor({ onIntr = null } = {}) {
+    this.onIntr = onIntr;
+    this.ext = [0xff, 0xff, 0xff];   // úrovně přivedené zvenku na vývody A, B, C (nezapojené = H)
+    this.reset();
   }
 
-  // ---- strana CPU -------------------------------------------------------
-  cpuWrite(dest, val) {
-    val &= 0xff;
-    let oldVal;
-    switch (dest) {
-      case PP.A:
-        this.OutLatchA = val;
-        if ((this.CWR & GA_MODE) !== GA_MODE0) this.OutLatchC &= ~(INTRA_M | OBFA_M);
-        break;
+  // RESET: řídicí slovo 9Bh (mód 0, všechny porty vstupní), vše vynulováno.
+  reset() { this._setMode(0x9b); }
 
-      case PP.B:
-        this.OutLatchB = val;
-        if ((this.CWR & GB_MODE) !== GB_MODE0) this.OutLatchC &= ~(INTRB_M | OBFB_M);
-        break;
+  // ---------------------------------------------------------------- řídicí slovo
+  get modeA() { const m = (this.ctrl >> 5) & 3; return m >= 2 ? 2 : m; }
+  get modeB() { return (this.ctrl >> 2) & 1; }
+  get aIn()   { return !!(this.ctrl & 0x10); }   // směr portu A (mód 0 a 1)
+  get bIn()   { return !!(this.ctrl & 0x02); }
+  get cHiIn() { return !!(this.ctrl & 0x08); }   // PC4–PC7, pokud nejsou řídicí
+  get cLoIn() { return !!(this.ctrl & 0x01); }   // PC0–PC3, pokud nejsou řídicí
 
-      case PP.C: {
-        const cl = (this.CWR & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_OUT);
-        const ch = (this.CWR & (GA_MODE | PORTCH_DIR)) === (GA_MODE0 | PORTCH_OUT);
-        if (cl && ch) this.OutLatchC = val;
-        else if (cl) this.OutLatchC = (this.OutLatchC & 0xf0) | (val & 0x0f);
-        else if (ch) this.OutLatchC = (this.OutLatchC & 0x0f) | (val & 0xf0);
-        break;
-      }
-
-      case PP.CWR:
-        if (val & CWR_MASK) this._setMode(val);
-        else this._bitSetReset(val);
-        break;
-    }
+  // Zápis módu vynuluje všechny výstupní registry i stavové klopné obvody.
+  _setMode(word) {
+    this.ctrl = word & 0xff;
+    this.outA = 0; this.outB = 0; this.outC = 0;
+    this.inA = 0; this.inB = 0;              // vstupní záchytné registry (mód 1, 2)
+    this.ibfA = false; this.ibfB = false;    // input buffer full (aktivní H)
+    this.obfA = false; this.obfB = false;    // output buffer full — true = data čekají (vývod OBF je pak L)
+    this.inteA1 = false; this.inteA2 = false; this.inteB = false;
+    this._intrA = false; this._intrB = false;
+    this._ctrlMaskCache = null;
   }
 
-  _setMode(val) {
-    this.CWR = val;
-    if ((this.CWR & GA_MODE) === GA_MODE) this.CWR &= ~GA_MODE1;
-
-    this.InBufferA = 0xff;
-    this.OutLatchA = 0;
-    this.InBufferB = 0xff;
-    if ((this.CWR & GB_MODE) !== GB_MODE0) this.InLatchB = 0;
-    this.OutLatchB = 0;
-
-    this.InBufferC = 0;
-    if ((this.CWR & GB_MODE) === GB_MODE0) this.InBufferC |= 0x07;
-    if ((this.CWR & GA_MODE) === GA_MODE0) this.InBufferC |= 0xf8;
-
-    this.OutLatchC = 0;
-    if ((this.CWR & GB_MODE) !== GB_MODE0) this.OutLatchC |= OBFB_M;
-    if ((this.CWR & GA_MODE) !== GA_MODE0) this.OutLatchC |= OBFA_M;
-
-    this.InteAin = false; this.InteAout = false; this.InteB = false;
+  // Bity portu C, které v aktuálním módu slouží jako řídicí signály (ne jako I/O).
+  get ctrlMask() {
+    if (this._ctrlMaskCache !== null) return this._ctrlMaskCache;
+    let m = 0;
+    if (this.modeA === 1) m |= bit(3) | (this.aIn ? bit(4) | bit(5) : bit(6) | bit(7));
+    else if (this.modeA === 2) m |= bit(3) | bit(4) | bit(5) | bit(6) | bit(7);
+    if (this.modeB === 1) m |= bit(0) | bit(1) | bit(2);
+    return (this._ctrlMaskCache = m);
   }
 
-  _bitSetReset(val) {
-    let inte = false;
-    val &= 0x0f;
-    const mode = this.CWR & (GA_MODE | PORTA_DIR);
+  // Volné bity portu C, které jsou výstupní (podle D3 / D0).
+  get cOutMask() {
+    const free = ~this.ctrlMask & 0xff;
+    return free & ((this.cHiIn ? 0 : 0xf0) | (this.cLoIn ? 0 : 0x0f));
+  }
 
-    if ((mode === (GA_MODE1 | PORTA_INP) || (this.CWR & GA_MODE) === GA_MODE2) && (val & 0x0e) === 8) {
-      this.InteAin = !!(val & 1);
-      inte = true;
-    } else if ((mode === (GA_MODE1 | PORTA_OUT) || (this.CWR & GA_MODE) === GA_MODE2) && (val & 0x0e) === 12) {
-      this.InteAout = !!(val & 1);
-      inte = true;
-    }
+  // ---------------------------------------------------------------- přerušení
+  get intrA() { return this._intrA; }
+  get intrB() { return this._intrB; }
+  _ext(n) { return !!(this.ext[2] & bit(n)); }
+  // Přepočítá oba výstupy INTR podle stavu (volá se po každé změně).
+  _updateIntr() {
+    const inA  = this.ibfA && this._ext(4) && this.inteA2;               // STB_A = H, IBF, INTE
+    const outA = !this.obfA && this._ext(6) && this.inteA1;              // ACK_A = H, buffer prázdný, INTE
+    const a = this.modeA === 2 ? inA || outA : this.modeA === 1 ? (this.aIn ? inA : outA) : false;
+    const b = this.modeB === 1 && this.inteB && this._ext(2) && (this.bIn ? this.ibfB : !this.obfB);
+    this._setIntr('A', a); this._setIntr('B', b);
+  }
+  _setIntr(group, level) {
+    const key = group === 'A' ? '_intrA' : '_intrB';
+    if (this[key] === level) return;
+    this[key] = level;
+    if (this.onIntr) this.onIntr(group, level);
+  }
 
-    if (inte) {
-      this.OutLatchC &= ~INTRA_M;
-      if ((this.InteAin && (this.InBufferC & STBA_M) && (this.OutLatchC & IBFA_M)) ||
-          (this.InteAout && (this.InBufferC & ACKA_M) && (this.OutLatchC & OBFA_M))) {
-        this.OutLatchC |= INTRA_M;
-      }
-    }
-
-    if ((this.CWR & GB_MODE) === GB_MODE1 && (val & 0x0e) === 4) {
-      this.InteB = !!(val & 1);
-      this.OutLatchC &= ~INTRB_M;
-      if (this.InteB) {
-        if (((this.CWR & PORTB_INP) === PORTB_INP && (this.InBufferC & STBB_M) && (this.OutLatchC & IBFB_M)) ||
-            ((this.CWR & PORTB_INP) === 0 && (this.InBufferC & ACKB_M) && (this.OutLatchC & OBFB_M))) {
-          this.OutLatchC |= INTRB_M;
-        }
-      }
-      inte = true;
-    }
-
-    if (!inte) {
-      const clOut = (this.CWR & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_OUT);
-      const clInp = (this.CWR & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_INP);
-      const chOut = (this.CWR & (GA_MODE | PORTCH_DIR)) === (GA_MODE0 | PORTCH_OUT);
-      const chInp = (this.CWR & (GA_MODE | PORTCH_DIR)) === (GA_MODE0 | PORTCH_INP);
-      const b = val >>> 1;
-      if ((clOut && chOut) ||
-          (clOut && chInp && b < 4) ||
-          (clInp && chOut && b > 3) ||
-          (clOut && b < 3) ||
-          (chOut && b > 2)) {
-        if (val & 1) this.OutLatchC |= (1 << b);
-        else this.OutLatchC &= ~(1 << b);
-      }
+  // ---------------------------------------------------------------- strana CPU
+  read(reg) {
+    switch (reg & 3) {
+      case 0: return this._readA();
+      case 1: return this._readB();
+      case 2: return this._readC();
+      default: return 0xff;   // řídicí slovo nelze číst
     }
   }
 
-  cpuRead(src) {
-    let ret = 0;
-    switch (src) {
-      case PP.A: {
-        const mode = this.CWR & (GA_MODE | PORTA_DIR);
-        if (mode === (GA_MODE0 | PORTA_INP)) ret = this.InBufferA;
-        if (mode === (GA_MODE0 | PORTA_OUT)) ret = this.OutLatchA & this.InBufferA;
-        if (mode === (GA_MODE1 | PORTA_OUT)) ret = this.OutLatchA;
-        if (mode === (GA_MODE1 | PORTA_INP) || (this.CWR & GA_MODE) === GA_MODE2) {
-          ret = this.InLatchA;
-          this.OutLatchC &= ~(INTRA_M | IBFA_M);   // /RD nuluje INTRA a IBFA
-        }
-        break;
-      }
-
-      case PP.B: {
-        const mode = this.CWR & (GB_MODE | PORTB_DIR);
-        if (mode === (GB_MODE0 | PORTB_OUT)) ret = this.OutLatchB;
-        if (mode === (GB_MODE0 | PORTB_INP)) ret = this.InBufferB;
-        if (mode === (GB_MODE1 | PORTB_OUT)) ret = this.OutLatchB;
-        if (mode === (GB_MODE1 | PORTB_INP)) {
-          ret = this.InLatchB;
-          this.OutLatchC &= ~(INTRB_M | IBFB_M);
-        }
-        break;
-      }
-
-      case PP.C: {
-        const cwr = this.CWR;
-        if ((cwr & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_OUT)) ret |= this.OutLatchC & 0x0f;
-        if ((cwr & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_INP)) ret |= this.InBufferC & 0x0f;
-        if ((cwr & (GA_MODE | PORTCH_DIR)) === (GA_MODE0 | PORTCH_OUT)) ret |= this.OutLatchC & 0xf0;
-        if ((cwr & (GA_MODE | PORTCH_DIR)) === (GA_MODE0 | PORTCH_INP)) ret |= this.InBufferC & 0xf0;
-
-        switch (cwr & GA_MODE) {
-          case GA_MODE1:
-            if ((cwr & PORTA_DIR) === PORTA_INP) {
-              ret &= 0xc7;
-              if (this.InteAin) ret |= INTEAIN_M;
-              ret |= this.OutLatchC & IBFA_M;
-            } else {
-              ret &= 0x37;
-              if (this.InteAout) ret |= INTEAOUT_M;
-              ret |= this.OutLatchC & OBFA_M;
-            }
-            ret |= this.OutLatchC & INTRA_M;
-            break;
-          case GA_MODE2:
-            ret &= 0x07;
-            if (this.InteAin) ret |= INTEAIN_M;
-            ret |= this.OutLatchC & IBFA_M;
-            if (this.InteAout) ret |= INTEAOUT_M;
-            ret |= this.OutLatchC & OBFA_M;
-            ret |= this.OutLatchC & INTRA_M;
-            break;
-        }
-
-        if ((cwr & GB_MODE) === GB_MODE1) {
-          ret &= 0xf8;
-          if (this.InteB) ret |= INTEB_M;
-          ret |= this.OutLatchC & INTRB_M;
-          if ((cwr & PORTB_DIR) === PORTB_INP) ret |= this.OutLatchC & IBFB_M;
-          else ret |= this.OutLatchC & OBFB_M;
-          if ((cwr & GA_MODE) === GA_MODE0) {
-            ret &= 0xf7;
-            if ((cwr & PORTCH_DIR) === PORTCH_INP) ret |= this.InBufferC & 0x08;
-            else ret |= this.OutLatchC & 0x08;
-          }
-        }
-        break;
-      }
-
-      case PP.CWR:
-        ret = this.CWR;   // jako CMOS 82C55
-        break;
-    }
-    return ret & 0xff;
-  }
-
-  // ---- strana periferie -------------------------------------------------
-  peripheralWriteByte(dest, val) {
-    switch (dest) {
-      case PP.A: this.InBufferA = val & 0xff; break;
-      case PP.B: this.InBufferB = val & 0xff; break;
-      case PP.C: {
-        val &= 0xff;
-        const cwr = this.CWR;
-        if ((cwr & GB_MODE) === GB_MODE1) {
-          if ((cwr & PORTB_DIR) === PORTB_INP) {
-            if ((this.InBufferC & STBB_M) && !(val & STBB_M)) {
-              this.InLatchB = this.InBufferB;
-              this.OutLatchC |= IBFB_M;
-              this.OutLatchC &= ~INTRB_M;
-            } else if (!(this.InBufferC & STBB_M) && (val & STBB_M)) {
-              if (this.InteB && (this.OutLatchC & IBFB_M)) this.OutLatchC |= INTRB_M;
-              else this.OutLatchC &= ~INTRB_M;
-            }
-          } else {
-            if ((this.InBufferC & ACKB_M) && !(val & ACKB_M)) {
-              this.OutLatchC |= OBFB_M;
-              this.OutLatchC &= ~INTRB_M;
-            } else if (!(this.InBufferC & ACKB_M) && (val & ACKB_M)) {
-              if (this.InteB && (this.OutLatchC & OBFB_M)) this.OutLatchC |= INTRB_M;
-              else this.OutLatchC &= ~INTRB_M;
-            }
-          }
-        }
-
-        if ((cwr & GA_MODE) !== GA_MODE0) {
-          if ((cwr & GA_MODE) === GA_MODE2 || (cwr & (GA_MODE | PORTA_DIR)) === (GA_MODE1 | PORTA_INP)) {
-            if ((this.InBufferC & STBA_M) && !(val & STBA_M)) {
-              this.InLatchA = this.InBufferA;
-              this.OutLatchC |= IBFA_M;
-              this.OutLatchC &= ~INTRA_M;
-            } else if (!(this.InBufferC & STBA_M) && (val & STBA_M)) {
-              if (this.InteAin && (this.OutLatchC & IBFA_M)) this.OutLatchC |= INTRA_M;
-              else this.OutLatchC &= ~INTRA_M;
-            }
-          }
-          if ((cwr & GA_MODE) === GA_MODE2 || (cwr & (GA_MODE | PORTA_DIR)) === (GA_MODE1 | PORTA_OUT)) {
-            if ((this.InBufferC & ACKA_M) && !(val & ACKA_M)) {
-              this.OutLatchC |= OBFA_M;
-              this.OutLatchC &= ~INTRA_M;
-            } else if (!(this.InBufferC & ACKA_M) && (val & ACKA_M)) {
-              if (this.InteAout && (this.OutLatchC & OBFA_M)) this.OutLatchC |= INTRA_M;
-              else this.OutLatchC &= ~INTRA_M;
-            }
-          }
-        }
-        this.InBufferC = val;
-        break;
-      }
-    }
-  }
-
-  peripheralChangeBit(dest, bit, state) {
-    switch (dest) {
-      case PP.A:
-        this.InBufferA = state ? (this.InBufferA | (1 << bit)) : (this.InBufferA & ~(1 << bit));
-        break;
-      case PP.B:
-        this.InBufferB = state ? (this.InBufferB | (1 << bit)) : (this.InBufferB & ~(1 << bit));
-        break;
-      case PP.C: {
-        const cwr = this.CWR;
-        if ((cwr & GB_MODE) === GB_MODE1 && (bit === STBB || bit === ACKB)) {
-          const mask = bit === STBB ? STBB_M : ACKB_M;
-          this.peripheralWriteByte(PP.C, (this.InBufferC & ~mask) | (state ? mask : 0));
-        } else if ((cwr & GA_MODE) !== GA_MODE0 && (bit === STBA || bit === ACKA)) {
-          const mask = bit === STBA ? STBA_M : ACKA_M;
-          this.peripheralWriteByte(PP.C, (this.InBufferC & ~mask) | (state ? mask : 0));
-        } else {
-          this.InBufferC = state ? (this.InBufferC | (1 << bit)) : (this.InBufferC & ~(1 << bit));
-        }
-        break;
-      }
-    }
-  }
-
-  peripheralReadByte(src) {
-    const cwr = this.CWR;
-    let ret = 0;
-    switch (src) {
-      case PP.A:
-        if ((cwr & GA_MODE) === GA_MODE2) {
-          if (!(this.InBufferC & ACKA_M)) ret = this.OutLatchA;
-          else if (!(this.InBufferC & STBA_M)) ret = this.InBufferA;
-          else ret = 0xff;
-        } else {
-          ret = (cwr & PORTA_DIR) === PORTA_OUT ? this.OutLatchA : this.InBufferA;
-        }
-        break;
-
-      case PP.B:
-        ret = (cwr & PORTB_DIR) === PORTB_OUT ? this.OutLatchB : this.InBufferB;
-        break;
-
-      case PP.C:
-        if ((cwr & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_OUT)) ret |= this.OutLatchC & 0x07;
-        else if ((cwr & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_INP)) ret |= this.InBufferC & 0x07;
-        else if ((cwr & GB_MODE) === GB_MODE1) {
-          ret |= this.OutLatchC & 0x03;
-          ret |= this.InBufferC & 0x04;
-        }
-
-        if ((cwr & (GA_MODE | PORTCH_DIR)) === (GA_MODE0 | PORTCH_OUT)) ret |= this.OutLatchC & 0xf0;
-        else if ((cwr & (GA_MODE | PORTCH_DIR)) === (GA_MODE0 | PORTCH_INP)) ret |= this.InBufferC & 0xf0;
-        else if ((cwr & (GA_MODE | PORTA_DIR)) === (GA_MODE1 | PORTA_OUT)) {
-          ret |= this.OutLatchC & 0x88;
-          ret |= this.InBufferC & 0x70;
-        } else if ((cwr & (GA_MODE | PORTA_DIR)) === (GA_MODE1 | PORTA_INP)) {
-          ret |= this.OutLatchC & 0x28;
-          ret |= this.InBufferC & 0xd0;
-        } else if ((cwr & GA_MODE) === GA_MODE2) {
-          ret |= this.OutLatchC & 0xa8;
-          ret |= this.InBufferC & 0x50;
-        }
-
-        if ((cwr & GA_MODE) === GA_MODE0) {
-          if ((cwr & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_OUT)) ret |= this.OutLatchC & 0x08;
-          else if ((cwr & (GB_MODE | PORTCL_DIR)) === (GB_MODE0 | PORTCL_INP)) ret |= this.InBufferC & 0x08;
-        }
-        break;
-
+  write(reg, value) {
+    value &= 0xff;
+    switch (reg & 3) {
+      case 0: this._writeA(value); break;
+      case 1: this._writeB(value); break;
+      case 2: this.outC = (this.outC & ~this.cOutMask) | (value & this.cOutMask); break;
       default:
-        ret = 0xff;
+        if (value & 0x80) this._setMode(value);
+        else this._bitSetReset((value >> 1) & 7, !!(value & 1));
     }
-    return ret & 0xff;
+    this._updateIntr();
   }
 
-  peripheralReadBit(src, bit) {
-    return (this.peripheralReadByte(src) & (1 << bit)) !== 0;
+  _readA() {
+    if (this.modeA === 0) return this.aIn ? this.ext[0] : this.outA;
+    if (this.modeA === 1 && !this.aIn) return this.outA;
+    // mód 1 vstup nebo mód 2: čtení vrátí záchytný registr, shodí INTR a IBF
+    const v = this.inA;
+    this.ibfA = false;
+    this._updateIntr();
+    return v;
+  }
+
+  _readB() {
+    if (this.modeB === 0) return this.bIn ? this.ext[1] : this.outB;
+    if (!this.bIn) return this.outB;
+    const v = this.inB;
+    this.ibfB = false;
+    this._updateIntr();
+    return v;
+  }
+
+  // Port C: volné vstupy z vývodů, volné výstupy ze záchytného registru,
+  // řídicí bity jako stavové slovo (IBF, OBF, INTR, a na místě STB/ACK příznak INTE).
+  _readC() {
+    const ctrl = this.ctrlMask;
+    const freeIn = ~ctrl & ~this.cOutMask & 0xff;
+    let v = (this.ext[2] & freeIn) | (this.outC & this.cOutMask);
+    return v | this._status();
+  }
+
+  _status() {
+    let s = 0;
+    if (this.modeA === 1 && this.aIn) {
+      if (this.ibfA) s |= bit(5);
+      if (this.inteA2) s |= bit(4);
+      if (this._intrA) s |= bit(3);
+    } else if (this.modeA === 1) {
+      if (!this.obfA) s |= bit(7);        // OBF je aktivní L
+      if (this.inteA1) s |= bit(6);
+      if (this._intrA) s |= bit(3);
+    } else if (this.modeA === 2) {
+      if (!this.obfA) s |= bit(7);
+      if (this.inteA1) s |= bit(6);
+      if (this.ibfA) s |= bit(5);
+      if (this.inteA2) s |= bit(4);
+      if (this._intrA) s |= bit(3);
+    }
+    if (this.modeB === 1) {
+      if (this.inteB) s |= bit(2);
+      if (this.bIn ? this.ibfB : !this.obfB) s |= bit(1);
+      if (this._intrB) s |= bit(0);
+    }
+    return s;
+  }
+
+  _writeA(v) {
+    this.outA = v;
+    if (this.modeA === 2 || (this.modeA === 1 && !this.aIn)) this.obfA = true;
+  }
+
+  _writeB(v) {
+    this.outB = v;
+    if (this.modeB === 1 && !this.bIn) this.obfB = true;
+  }
+
+  // Nastavení / nulování bitu portu C. U řídicích bitů STB / ACK se tím ovládá INTE.
+  _bitSetReset(n, on) {
+    const m = bit(n);
+    if (this.ctrlMask & m) {
+      if (this.modeA === 1 && this.aIn && n === 4) this.inteA2 = on;
+      else if (this.modeA === 1 && !this.aIn && n === 6) this.inteA1 = on;
+      else if (this.modeA === 2 && n === 6) this.inteA1 = on;
+      else if (this.modeA === 2 && n === 4) this.inteA2 = on;
+      else if (this.modeB === 1 && n === 2) this.inteB = on;
+      // IBF / OBF / INTR jsou výstupy obvodu, BSR na ně nemá vliv
+      return;
+    }
+    if (this.cOutMask & m) this.outC = on ? this.outC | m : this.outC & ~m;
+  }
+
+  // ---------------------------------------------------------------- strana periferie
+  // Co obvod vysílá na vývody portu. Vstupní vývody vrací to, co je na ně přivedeno zvenku.
+  pins(port) {
+    switch (port) {
+      case 0: {
+        if (this.modeA === 0) return this.aIn ? this.ext[0] : this.outA;
+        if (this.modeA === 1) return this.aIn ? this.ext[0] : this.outA;
+        // mód 2: výstupní budič je aktivní jen při ACK_A = L
+        return this._ext(6) ? this.ext[0] : this.outA;
+      }
+      case 1:
+        return this.bIn ? this.ext[1] : this.outB;
+      case 2: {
+        let v = 0;
+        for (let n = 0; n < 8; n++) if (this.pin(n)) v |= bit(n);
+        return v;
+      }
+      default: return 0xff;
+    }
+  }
+
+  pin(n) {
+    const m = bit(n);
+    if (this.ctrlMask & m) {
+      // řídicí výstupy obvodu
+      if (n === 3) return this._intrA;
+      if (n === 0) return this._intrB;
+      if (n === 5 && (this.modeA === 2 || (this.modeA === 1 && this.aIn))) return this.ibfA;
+      if (n === 7 && (this.modeA === 2 || (this.modeA === 1 && !this.aIn))) return !this.obfA;
+      if (n === 1 && this.modeB === 1) return this.bIn ? this.ibfB : !this.obfB;
+      // ostatní řídicí bity (STB, ACK) jsou vstupy
+      return !!(this.ext[2] & m);
+    }
+    if (this.cOutMask & m) return !!(this.outC & m);
+    return !!(this.ext[2] & m);
+  }
+
+  input(port, value) {
+    if (port === 2) { for (let n = 0; n < 8; n++) this.setPin(n, !!(value & bit(n))); return; }
+    this.ext[port] = value & 0xff;
+  }
+
+  setPin(n, high) {
+    const m = bit(n), was = !!(this.ext[2] & m);
+    this.ext[2] = high ? this.ext[2] | m : this.ext[2] & ~m;
+    if (was === high || !(this.ctrlMask & m)) return;
+    const falling = was && !high;
+    if (falling) {
+      // STB = L zachytí data a nastaví IBF; ACK = L uvolní výstupní buffer (OBF = H)
+      if (n === 4 && (this.modeA === 2 || (this.modeA === 1 && this.aIn))) { this.inA = this.ext[0]; this.ibfA = true; }
+      if (n === 6 && (this.modeA === 2 || (this.modeA === 1 && !this.aIn))) this.obfA = false;
+      if (n === 2 && this.modeB === 1) {
+        if (this.bIn) { this.inB = this.ext[1]; this.ibfB = true; }
+        else this.obfB = false;
+      }
+    }
+    this._updateIntr();
   }
 }

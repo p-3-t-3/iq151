@@ -1,78 +1,60 @@
-import { CHAR_MATRIX } from './iq151_char_map.js';
-// Keyboard matrix mappings extracted from machine.Keyboard.keyPressedOriginal
-// in the supplied publicly distributed emulator.jar. Active low 8x8.
-export const KEY_MATRIX = {
-  10:[4,4],
-  32:[7,3],
-  33:[6,5],
-  34:[5,5],
-  36:[6,6],
-  37:[5,6],
-  38:[7,5],
-  39:[7,6],
-  40:[6,3],
-  45:[7,0],
-  46:[4,3],
-  47:[5,3],
-  48:[5,0],
-  49:[0,0],
-  50:[0,1],
-  51:[0,2],
-  52:[0,3],
-  53:[0,4],
-  54:[0,5],
-  55:[0,6],
-  56:[0,7],
-  57:[4,0],
-  59:[5,2],
-  61:[6,0],
-  65:[2,0],
-  66:[3,4],
-  67:[3,2],
-  68:[2,2],
-  69:[1,2],
-  70:[2,3],
-  71:[2,4],
-  72:[2,5],
-  73:[1,7],
-  74:[2,6],
-  75:[2,7],
-  76:[4,2],
-  77:[3,6],
-  78:[3,5],
-  79:[4,1],
-  80:[5,1],
-  81:[1,0],
-  82:[1,3],
-  83:[2,1],
-  84:[1,4],
-  85:[1,6],
-  86:[3,3],
-  87:[1,1],
-  88:[3,1],
-  89:[1,5],
-  90:[3,0],
-  91:[6,1],
-  92:[5,4],
-  93:[6,2],
-  96:[5,0],
-  97:[0,0],
-  98:[0,1],
-  99:[0,2],
-  100:[0,3],
-  101:[0,4],
-  102:[0,5],
-  103:[0,6],
-  105:[4,0],
-  116:[6,4],
-  127:[4,5],
-  155:[4,6],
-  192:[7,1],
-  222:[7,2],
-  523:[7,4]
+// Klávesnice IQ 151: matice 8×8 na 8255 (porty 84–87), aktivní v nule.
+//
+// Rozložení je odvozené z obsluhy klávesnice v monitoru (Monitor-std, F8C9):
+//   - port B vybírá řádek, port A vrací sloupec (oba aktivní v nule);
+//   - kód klávesy = KEY_CODES[řádek*8 + sloupec] (tabulka v ROM na F927);
+//   - SHIFT (PC4): kódy < 40h XOR 10h, kódy ≥ 40h XOR 20h (malá písmena),
+//     CTRL (PC5): kódy ≥ 40h AND 1Fh; kódy < 21h (mezera, řídicí) beze změny.
+// Funkce řídicích kláves ověřené v BASICu 6: 0D CR, 08 ←, 18 →, 19 ↑, 1A ↓,
+// 0C domů, 1D smazat znak, 1C vložit mezeru, 01 nový řádek bez odeslání.
+export const KEY_CODES = Uint8Array.of(
+  0x31,0x32,0x33,0x34,0x35,0x36,0x37,0x38,  // 1 2 3 4 5 6 7 8
+  0x51,0x57,0x45,0x52,0x54,0x59,0x55,0x49,  // Q W E R T Y U I
+  0x41,0x53,0x44,0x46,0x47,0x48,0x4a,0x4b,  // A S D F G H J K
+  0x5a,0x58,0x43,0x56,0x42,0x4e,0x4d,0x2c,  // Z X C V B N M ,
+  0x39,0x4f,0x4c,0x2e,0x0d,0x1d,0x1c,0x01,  // 9 O L . CR DEL INS 01
+  0x30,0x50,0x3b,0x2f,0x5c,0x1e,0x08,0x02,  // 0 P ; / \ 1E ← 02
+  0x5e,0x5b,0x5d,0x1a,0x05,0x0b,0x0c,0x04,  // ^ [ ] ↓ 05 0B HOME 04
+  0x2d,0x40,0x3a,0x20,0x5f,0x19,0x18,0x03,  // - @ : mezera _ ↑ → 03
+);
+
+// Pozice [řádek, sloupec] klávesy s daným kódem (bez SHIFTu).
+export const keyPosition = code => {
+  const i = KEY_CODES.indexOf(code);
+  return i < 0 ? null : [i >> 3, i & 7];
 };
+
+const shifted = c => c < 0x21 ? c : c < 0x40 ? c ^ 0x10 : c ^ 0x20;
+
+// Tisknutelný znak → [řádek, sloupec, SHIFT]. Spočítané z KEY_CODES a pravidla
+// SHIFTu v monitoru; přednost má znak bez SHIFTu (mezera není SHIFT+0).
+export const CHAR_MATRIX = {};
+for (const useShift of [0, 1])
+  KEY_CODES.forEach((c, i) => {
+    const v = useShift ? shifted(c) : c;
+    if (v < 0x20 || v > 0x7e || (useShift && c < 0x21)) return;
+    CHAR_MATRIX[String.fromCharCode(v)] ??= [i >> 3, i & 7, useShift];
+  });
+
+// Netisknutelné klávesy prohlížeče (KeyboardEvent.key) → kód klávesy IQ.
+export const SPECIAL_KEYS = {
+  Enter: 0x0d, Backspace: 0x1d, Delete: 0x1d, Insert: 0x1c,
+  ArrowLeft: 0x08, ArrowRight: 0x18, ArrowUp: 0x19, ArrowDown: 0x1a,
+  Home: 0x0c, PageUp: 0x0b, PageDown: 0x1e, F5: 0x05,
+};
+
+// Znak napsaný přes AltGr: prohlížeč hlásí modifikátor AltGraph, nebo (Windows)
+// přijde Alt spolu s Ctrl, ať v události, nebo jako držená klávesa.
+function typedWithAltGr(event, held) {
+  if (event.getModifierState?.('AltGraph')) return true;
+  if (!event.altKey) return false;
+  if (event.ctrlKey) return true;
+  for (const k of held.values()) if (k.modifier === 'ctrl') return true;
+  return false;
+}
+
 // The host's printed character must be converted to the IQ 151's key+SHIFT,
-// not to an AWT/DOM physical keyCode. Modifier inputs live on 8255 PC4-PC7.
+// not to a physical host keyCode. Modifier inputs live on 8255 PC4-PC7.
 export class IQKeyboard {
   constructor(){this.reset()}
   reset(){
@@ -81,9 +63,9 @@ export class IQKeyboard {
     this.held=new Map();
     this.shift=this.ctrl=this.fa=this.fb=false;
   }
-  // Legacy numeric AWT keyCode path retained for existing emulator tests.
+  // Stisk klávesy podle kódu IQ (KEY_CODES): ASCII u písmen, číslic, mezery, CR.
   key(code,down){
-    const coord=KEY_MATRIX[code];if(!coord)return false;
+    const coord=keyPosition(code);if(!coord)return false;
     const [r,c]=coord;
     if(down)this.rawRows[r]&=~(1<<c);else this.rawRows[r]|=1<<c;
     this.refresh();return true;
@@ -107,7 +89,7 @@ export class IQKeyboard {
       if(entry.modifier==='fa')this.fa=true;
       if(entry.modifier==='fb')this.fb=true;
     }
-    // Java "smart keyboard": typed characters may need a different IQ SHIFT
+    // Typed characters may need a different IQ SHIFT
     // than the physical PC keyboard (e.g. @ or punctuation on national layouts).
     // During host-key rollover, the newest printable key determines the
     // IQ's SH level. A previous held key may require the opposite SH level.
@@ -116,18 +98,11 @@ export class IQKeyboard {
     // ordinary ASCII symbol on non-US keyboards. Suppress its host modifier
     // signals *while a printable character is active*. The IQ 8255 still
     // receives the character's correct SH bit through PC4.
-    // CTRL se ale s tisknutelným znakem předává normálně (CTRL+C = přerušení,
-    // CTRL+O = semigrafika v BASICu); potlačí se jen u AltGr (Ctrl+Alt na
-    // Windows), kde ho hostitelský systém přidává sám.
-    const altGr=printable.some(e=>e.altGr);
-    if (!altGr) this.ctrl ||= physicalCtrl;
-    if (printable.length===0) this.fa ||= physicalAlt;
-  }
-  // Znak vznikl přes AltGr: hostitel hlásí AltGraph, nebo je zároveň Ctrl a Alt (Windows).
-  _altGr(event){
-    if(event.getModifierState?.('AltGraph'))return true;
-    const ctrl=!!event.ctrlKey || [...this.held.values()].some(k=>k.modifier==='ctrl');
-    return !!event.altKey && ctrl;
+    // CTRL ale k IQ jde i se znakem: monitor z něj dělá řídicí kód (F8FE,
+    // kódy ≥ 40h AND 1Fh), BASIC tak dostane např. CTRL+C. Výjimka je znak
+    // napsaný přes AltGr: Windows k němu Ctrl přidává samo, IQ ho mít nemá.
+    this.ctrl = physicalCtrl && !printable.some(e=>e.viaAltGr);
+    if (physicalAlt && !printable.length) this.fa = true;
   }
   browserKey(event,down){
     // Keyup uses code rather than key because key changes when SHIFT is released.
@@ -152,7 +127,7 @@ export class IQKeyboard {
     if(mods[event.key])entry={modifier:mods[event.key]};
     else if(bareDigit){
       const [row,col,shift]=CHAR_MATRIX[event.code.slice(-1)];
-      entry={coord:[row,col],shift:!!shift,printable:true,altGr:this._altGr(event)};
+      entry={coord:[row,col],shift:!!shift,printable:true,viaAltGr:typedWithAltGr(event,this.held)};
     }
     else if(event.key?.length===1 && Object.hasOwn(CHAR_MATRIX,event.key)){
       const [row,col,shift]=CHAR_MATRIX[event.key];
@@ -161,12 +136,11 @@ export class IQKeyboard {
       // use host SHIFT rather than host letter case (Caps Lock differs).
       const alphabetic = /^[A-Za-z]$/.test(event.key);
       const hostShift = !!event.shiftKey || [...this.held.values()].some(k => k.modifier === 'shift');
-      entry={coord:[row,col],shift:alphabetic ? hostShift : !!shift,printable:true,altGr:this._altGr(event)};
+      const shiftLine = alphabetic ? hostShift : !!shift;
+      entry={coord:[row,col],shift:shiftLine,printable:true,viaAltGr:typedWithAltGr(event,this.held)};
     } else {
-      // Nonprinting keys follow the original keyboard mapping, not ASCII.
-      const special={Enter:10,Backspace:127};
-      const code=special[event.key]??event.keyCode;
-      if(KEY_MATRIX[code])entry={coord:KEY_MATRIX[code],printable:false};
+      const code=SPECIAL_KEYS[event.key];
+      if(code!==undefined)entry={coord:keyPosition(code),printable:false};
     }
     if(!entry)return false;
     this.held.set(id,entry);this.refresh();return true;
