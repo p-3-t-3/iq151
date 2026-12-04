@@ -1,5 +1,10 @@
 # SD-ROM pro IQ 151 — popis protokolu
 
+> **Stav (2026-12-04):** emulace SD-ROM byla z emulátoru odstraněna (kód převzatý z Java emulátoru,
+> nahrávání HEX nově zajišťuje snímač STAPER). Tento popis zůstává jako podklad pro případnou novou
+> implementaci pod MIT. Zmíněný test `test/sdrom.mjs` a soubor `__BLOADER.BAS` jsou jen v historii gitu
+> (commit `b0f2548`).
+
 Popis chování modulu SD-ROM, jak ho vidí IQ 151 na portech `F8–FB`. Slouží jako zadání pro novou
 implementaci emulátoru pod licencí MIT. Popisuje jen pozorovatelné chování: porty, signály, pořadí
 bajtů a časování. Kód emulátoru z něj nevychází a nemá ho kopírovat.

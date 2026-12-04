@@ -4,7 +4,6 @@ import { I8259 } from './i8259.js';
 import { Basic6Module, BasicGModule } from './iq151_module.js';
 import { IQGrafik } from './iq151_grafik.js';
 import { Tape, KHZ_HALF } from './iq151_tape.js';
-import { SdRom } from './iq151_sdrom.js';
 import { TapeReader } from './iq151_reader.js';
 
 // IQ 151 hardware model: CPU, 8255, 8259, video and optional ROM module.
@@ -18,12 +17,11 @@ export class IQ151 {
     this.vram = new Uint8Array(video === 'VIDEO64' ? 2048 : 1024);
     this.monitor = null;
     this.module = null;
-    this.sdrom = null;
     this.reader = null;   // snímač děrné pásky (STAPER) s vloženým programem
     this.readerPending = null;
     this.ioLog = [];
-    this.soundLog = [];
-    this._lastSoundBit = 0;
+    this.speakerEvents = [];   // změny bitu reproduktoru (PC3) s časem v taktech
+    this.speakerLevel = 0;
     this.resetOverlay=true; this.port80=0; this.video64DoubleWidthEnabled=false; this.ppi=[0xff,0xff,0xff,0x9b]; this.pic=new I8259(); this.keyboard=new IQKeyboard();
     this.bus = {
       memRead: addr => this.memRead(addr),
@@ -33,8 +31,10 @@ export class IQ151 {
     };
     this.cpu = new Intel8080(this.bus);
     this.cpu.interruptController=this.pic;
-    // 18,432 MHz / 9 = 2,048 MHz (skutečný IQ 151; 50 Hz přerušení = 40 960 taktů). Zvuk bere kmitočet odsud.
-    this.clockHz=2048000; this.irqPeriodMs=20; this.irqCount=0; this.lastWallMs=null; this.tstateRemainder=0;
+    // Takt CPU: krystal 18,432 MHz dělený devíti = 2,048 MHz. Přerušení každých
+    // 20 ms je pak 40 960 taktů. Z clockHz počítá i magnetofon a reproduktor.
+    this.irqPeriodMs=20; this.clockHz=2048000;
+    this.irqCount=0; this.lastWallMs=null; this.tstateRemainder=0;
     this.tape = new Tape(this.clockHz);   // magnetofon: přežije RESET i přestavbu stroje (web ho přenáší)
     this.reset();
   }
@@ -51,21 +51,12 @@ export class IQ151 {
   ejectModule() {
     this.module = null;
   }
-  // Modul SD-ROM (porty F8–FB) nad virtuální SD kartou SdCard.
-  attachSdRom(card) {
-    this.sdrom = new SdRom(card, { now: () => this.cpu.cycles });
-    return this.sdrom;
-  }
-  detachSdRom() {
-    this.sdrom = null;
-  }
   // Nahraje Intel HEX jako skutečné IQ: text jde jako děrná páska přes snímač
   // (STAPER, porty F8–FB) a čte ho zavaděč monitoru F3BA (jádro příkazu L).
   // Vícestupňový HEX si další stupně čte svým zavaděčem (titulek, průběh…).
   // Zavaděč se spustí, až monitor doběhne start a čeká v klidu (ne uprostřed
   // RESETu ani obsluhy přerušení). Po dočtení se vrátí původní zařízení
-  // v (0003) a porty zase patří SD-ROM. Vrací false, když monitor zavaděč na
-  // F3BA nemá.
+  // v (0003). Vrací false, když monitor zavaděč na F3BA nemá.
   streamHex(data, { cps = 0, onDone = null } = {}) {
     const m = this.monitor;
     if (!m || m[0x3ba] !== 0xdb || m[0x3bb] !== 0xf8) return false;
@@ -111,16 +102,16 @@ export class IQ151 {
     this.ram.fill(0); this.vram.fill(0); if(this.grafik) this.grafik.reset();
     this.tape.rebase(this.cpu.cycles, 0);   // čítač taktů se nuluje, páska běží plynule dál
     this.cpu.reset();
-    this.ram[0xc800] = 0xff; // Obchází chybu monitoru při konfiguraci 64 kB RAM bez BASICu (na C800 hledá modul).
+    // Monitor na F1C7 čte C800h: není-li tam FFh, skočí do ROM modulu. S 64 kB
+    // RAM a bez modulu by na C800h byla vynulovaná RAM, takže tam dáme FFh.
+    if (!this.module) this.ram[0xc800] = 0xff;
     this.ioLog=[];
-    this.soundLog=[];
-    this._lastSoundBit=0;
+    this.speakerEvents=[]; this.speakerLevel=0;
     this.resetOverlay=true; this.port80=0; this.video64DoubleWidthEnabled=false; this.ppi=[0xff,0xff,0xff,0x9b]; this.pic.reset(); this.keyboard=new IQKeyboard();
     this.lastWallMs=null;this.tstateRemainder=0;this.irqCount=0;this.irqTstates=0;
     this.tapePc0=0; this.tapeLatched=0; this.tapeNextB=0;
     this.tape.setMotor(false, 0); this.tape.level = 0;
     this.reader = null; this.readerPending = null;
-    if(this.sdrom) this.sdrom.reset();
   }
   // Magnetofon. Relé motoru = PC1, data ven = PC0 (jen když je dolní půlka C výstup).
   tapeMotorBit(){ return (this.ppi[3]&0x01) ? 0 : (this.ppi[2]>>1)&1; }
@@ -206,13 +197,8 @@ export class IQ151 {
     }
     this.ppi[reg]=value;
   }
-  setKey(keyCode,down){
-    // Original Java emulator uses AWT VK_ENTER=10 and VK_DELETE=127;
-    // browser KeyboardEvent.keyCode reports Enter=13 and Backspace=8.
-    if (keyCode === 13) keyCode = 10;
-    else if (keyCode === 8) keyCode = 127;
-    return this.keyboard.key(keyCode,down);
-  }
+  // Klávesa podle kódu IQ (viz KEY_CODES v iq151_keyboard.js), např. 13 = CR.
+  setKey(code,down){ return this.keyboard.key(code,down); }
   setBrowserKey(event,down){return this.keyboard.browserKey(event,down)}
   // Klávesa BR: mimo matici, vede na IR5 řadiče 8259. Monitor ho nastaví
   // hranově (ICW1 bit LTIM=0), takže jeden stisk = jedno přerušení. Obsluha
@@ -225,7 +211,6 @@ export class IQ151 {
     if(port===0x88 || port===0x89) return this.pic.read(port-0x88);
     if(port===0xd4 && this.grafik) return this.grafik.read(port);
     if(port>=0xf8 && port<=0xfb && this.reader) return this.reader.ioRead(port);
-    if(port>=0xf8 && port<=0xfb && this.sdrom) return this.sdrom.ioRead(port);
     if (port>=0xfc) return this.video==='VIDEO64' ? 0xfe : 0xff;
     return 0xff;
   }
@@ -233,21 +218,10 @@ export class IQ151 {
     port &= 0xff; value &= 0xff;
     if(this.ioLog.length < 2048) this.ioLog.push({port,value});
     if(port===0x80) { this.port80=value; if(value&1) this.resetOverlay=false; }
-    else if(port>=0x84 && port<=0x87) {
-      this.ppiWrite(port-0x84,value);
-      this.tapeAfterPpiWrite();
-      // reproduktor: PC3 portu C; zaznamenat každé přepnutí s časem v taktech CPU
-      const bit = (this.ppi[2] >> 3) & 1;
-      if (bit !== this._lastSoundBit) {
-        this._lastSoundBit = bit;
-        this.soundLog.push({ cycle: this.cpu.cycles, bit });
-        if (this.soundLog.length > 65536) this.soundLog.shift();
-      }
-    }
+    else if(port>=0x84 && port<=0x87) { this.ppiWrite(port-0x84,value); this.tapeAfterPpiWrite(); this.speakerUpdate(); }
     else if(port===0x88 || port===0x89) this.pic.write(port-0x88,value);
     else if(port>=0xd0 && port<=0xd4 && this.grafik) this.grafik.write(port,value);
     else if(port>=0xf8 && port<=0xfb && this.reader) this.reader.ioWrite(port,value);
-    else if(port>=0xf8 && port<=0xfb && this.sdrom) this.sdrom.ioWrite(port,value);
     else if(port>=0xfc && this.video==='VIDEO64') this.video64DoubleWidthEnabled=!!(value&1);
   }
   // Hardware tick source: 20ms of wall time, independent of video frames.
@@ -264,7 +238,6 @@ export class IQ151 {
       let chunk=0;
       while(chunk<next){const cycles=this.cpu.step();chunk+=cycles;}
       executed+=chunk;
-      if(this.sdrom) this.sdrom.pump();
       if(this.readerPending) this._readerStart();
       if(this.reader) { this.reader.pump(); this._readerCheck(); }
       this.irqTstates+=chunk;
@@ -286,7 +259,17 @@ export class IQ151 {
     }
     return false;
   }
-  drainSound() { const l = this.soundLog; this.soundLog = []; return l; }
+  // Reproduktor = PC3 portu C. Zapisuje se jen změna úrovně a její takt.
+  speakerUpdate() {
+    const level = (this.ppi[2] >> 3) & 1;
+    if (level === this.speakerLevel) return;
+    this.speakerLevel = level;
+    this.speakerEvents.push({ cycle: this.cpu.cycles, bit: level });
+    // nikdo neodebírá (test bez webu): držet jen poslední změny
+    if (this.speakerEvents.length > 65536) this.speakerEvents.splice(0, 32768);
+  }
+  // Odevzdat nasbírané změny reproduktoru (volá web po každém úseku běhu).
+  takeSpeakerEvents() { const e = this.speakerEvents; this.speakerEvents = []; return e; }
   runInstructions(count=1) {
     let tstates=0;
     for(let i=0;i<count;i++) tstates+=this.cpu.step();

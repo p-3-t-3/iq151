@@ -7,7 +7,7 @@ import { installIntelHex, installIntelHexPaced } from './src/intel_hex.js';
 import { parseProgram } from './src/iq151_program.js';
 import { tapeToWav, wavToTape, cswToTape } from './src/iq151_tape.js';
 import { displayGeometry, rasterizeComposite } from './src/iq151_video.js';
-import { IqSound } from './src/iq151_sound.js';
+import { SpeakerAudio } from './src/iq151_speaker.js';
 
 const $ = id => document.getElementById(id);
 const canvas = $('screen');
@@ -101,16 +101,14 @@ if (!monitor || monitor.length !== 4096) { monitorId = 'std'; monitor = await lo
 const basic6 = await load('./modules/Basic6.rom');
 const basicG = await load('./modules/BasicG.rom');
 const basicG2 = await load('./modules/BasicG2.rom');
-const sound = new IqSound();
-
-// Web Audio smí začít až po gestu uživatele a po skrytí / návratu karty se musí probudit.
-// Do prvního kliknutí / klávesy je ticho a přes obraz svítí hláška (jako SORD M5).
+// Reproduktor. Prohlížeč pustí zvuk až po kliknutí nebo klávese, do té doby
+// přes obraz svítí hláška. Po návratu na kartu se kontext znovu rozběhne.
+const speaker = new SpeakerAudio();
 let userGestured = false;
-function wakeAudio() { userGestured = true; sound.ensureStarted(); }
-window.addEventListener('pointerdown', wakeAudio);
-window.addEventListener('keydown', wakeAudio);
-window.addEventListener('focus', () => sound.wake());
-document.addEventListener('visibilitychange', () => sound.wake());
+function wakeAudio() { userGestured = true; speaker.unlock(); }
+for (const type of ['pointerdown', 'keydown']) window.addEventListener(type, wakeAudio);
+window.addEventListener('focus', () => speaker.resume());
+document.addEventListener('visibilitychange', () => speaker.resume());
 
 // --- segmentové přepínače ---
 function segment(id, onChange) {
@@ -141,7 +139,7 @@ const grafikSelector = (() => {
   return sel;
 })();
 const moduleSelector = segment('module', () => { attachSelectedModule(); resetMachine(); });
-const ramSelector = segment('ram', rebuildMachine);
+const ramSelector = segment('ram', rebuildMachine);   // 32 / 64 kB, mění se jen s přestavbou stroje
 
 let iq;
 function attachSelectedModule() {
@@ -152,11 +150,9 @@ function attachSelectedModule() {
 }
 function createMachine() {
   const old = iq;
-  iq = new IQ151({
-    video: videoSelector.value,
-    grafik: grafikSelector.value === 'grafik',
-    ramKB: Number(ramSelector.value),
-  });
+  const config = { video: videoSelector.value, ramKB: +ramSelector.value };
+  config.grafik = grafikSelector.value === 'grafik';
+  iq = new IQ151(config);
   if (old) iq.adoptTape(old);     // kazeta zůstává v magnetofonu i po výměně modulů
   iq.loadMonitor(monitor);
   attachSelectedModule();
@@ -164,18 +160,14 @@ function createMachine() {
 }
 function rebuildMachine() { createMachine(); resetMachine(); }
 
-// --- zvuk ---
-const sndBtn = document.getElementById('sound');
-if (sndBtn) {
-  sndBtn.addEventListener('click', () => {
-    wakeAudio();
-    const on = !sound.enabled;
-    sound.setEnabled(on);
-    sndBtn.classList.toggle('on', on);
-    sndBtn.setAttribute('aria-pressed', String(on));
-    sndBtn.textContent = on ? '🔊 ZVUK' : '🔇 ZVUK';
-  });
-}
+// --- tlačítko ZVUK ---
+$('sound')?.addEventListener('click', e => {
+  const btn = e.currentTarget;
+  wakeAudio();
+  speaker.setEnabled(!speaker.enabled);
+  btn.setAttribute('aria-pressed', String(speaker.enabled));
+  btn.textContent = (speaker.enabled ? '🔊' : '🔇') + ' ZVUK';
+});
 
 // Barva stínítka — IQ 151 se připojovalo k černobílé televizi nebo monitoru; výchozí je bílá.
 const DISPLAY_COLORS = {
@@ -221,14 +213,14 @@ function tick(now = performance.now()) {
       do { iq.advanceWallTime(20); ms += 20; }
       while (iq.tape.running && ms < TURBO_MAX * Math.max(elapsed, 1) && performance.now() - t0 < TURBO_BUDGET_MS);
       turboSpeed = elapsed > 0 ? 0.8 * turboSpeed + 0.2 * (ms / elapsed) : turboSpeed;
-      iq.drainSound(); sound.skip(iq.cpu.cycles);
+      speaker.skipTo(iq.cpu.cycles, iq.takeSpeakerEvents());   // v turbu ticho
     } else {
       turboSpeed = 0;
       iq.advanceWallTime(elapsed);
-      sound.feed(iq.drainSound(), iq.cpu.cycles, iq.clockHz);
+      speaker.push(iq.takeSpeakerEvents(), iq.cpu.cycles, iq.clockHz);
     }
     if (iq.tape.atEnd(iq.cpu.cycles)) { iq.tapeStop(); note('■ konec nahrávky na kazetě'); }
-    draw();
+    draw();   // obraz po každém úseku běhu
     if (diag) { frameMs.push(elapsed); if (frameMs.length > 60) frameMs.shift(); const avg = frameMs.reduce((a, b) => a + b, 0) / frameMs.length; diag.textContent = `PC=${h4(iq.cpu.pc)} INTE=${+iq.cpu.inte} IRQ#=${iq.irqCount} PIC irr=${iq.pic.irr.toString(16)} isr=${iq.pic.isr.toString(16)} imr=${iq.pic.imr.toString(16)} init=${+iq.pic.initialized} [0006]=${iq.ram[6].toString(16)} frame≈${avg.toFixed(1)}ms max=${Math.max(...frameMs).toFixed(0)}ms held=${[...iq.keyboard.held.keys()].join(',') || '-'}`; }
   }
   // Krátká hláška pod obrazovkou (páska, chyby) — i během pauzy, pak zmizí.
@@ -538,9 +530,9 @@ window.addEventListener('beforeunload', e => { if (iq.tape.dirty) { e.preventDef
 // --- hláška: zvuk čeká na kliknutí ---
 const soundHint = $('sound-hint');
 function updateSoundHint() {
-  const st = sound.ctx?.state;
-  const blocked = sound.enabled && !paused && !document.hidden
-    && (!userGestured || (st && st !== 'running' && st !== 'closed'));
+  const st = speaker.state;
+  const blocked = speaker.enabled && !paused && !document.hidden
+    && (!userGestured || (st !== 'none' && st !== 'running' && st !== 'closed'));
   if (soundHint.hidden === blocked) soundHint.hidden = !blocked;
 }
 soundHint.addEventListener('click', () => { wakeAudio(); soundHint.blur(); focusScreen(); });

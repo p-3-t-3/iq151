@@ -151,7 +151,7 @@ const mode = (aMode, aIn, cHiIn, bMode, bIn, cLoIn) =>
 // --- přesně jako děrovač v monitoru IQ 151 (F6D9): B mód 1 výstup, čeká na PC0 = INTR_B ---
 {
   const p = new I8255();
-  p.write(CTRL, 0xb4);              // A mód 1 vstup, B mód 1 výstup (tak port nastaví SD-ROM)
+  p.write(CTRL, 0xb4);              // A mód 1 vstup, B mód 1 výstup (tak port nastaví monitor pro STAPER)
   p.write(CTRL, 0x05);              // BSR PC2 = 1 → INTE_B
   p.write(CTRL, 0x0e); p.write(CTRL, 0x0d);   // monitor: PC7 = 0, PC6 = 1
   assert.equal(p.read(C) & 1, 1, 'monitor může zapsat první bajt');

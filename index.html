@@ -219,7 +219,7 @@
     padding: 9px 6px; font-family: inherit; font-size: 12px; letter-spacing: 1px; cursor: pointer;
   }
   .btns button:hover { background: #47503f; }
-  .btns button.on { box-shadow: inset 0 0 0 1px rgba(201,162,75,.5); }
+  .btns button[aria-pressed="true"] { box-shadow: inset 0 0 0 1px rgba(201,162,75,.5); }   /* zapnuté (ZVUK) */
   #reset:hover { color: var(--danger); box-shadow: inset 0 0 0 1px rgba(217,139,95,.4); }
 
   /* obraz — scanlines */
@@ -313,9 +313,9 @@
           <button type="button" data-value="basicg" title="ROM modul BASIC G (BasicG.rom + BasicG2.rom) — grafika s modulem GRAFIK">BASIC G</button>
           <button type="button" data-value="none" title="Bez ROM modulu — jen MONITOR">MONITOR</button>
         </div>
-        <div class="seg" id="ram">
-          <button type="button" data-value="32" class="on" title="Paměť RAM 32 kB">32 kB RAM</button>
-          <button type="button" data-value="64" title="Paměť RAM 64 kB">64 kB RAM</button>
+        <div class="seg" id="ram" title="Velikost RAM; změna přestaví stroj">
+          <button type="button" data-value="32" class="on">RAM 32 kB</button>
+          <button type="button" data-value="64">RAM 64 kB</button>
         </div>
       </div>
 
@@ -433,7 +433,7 @@
           <button id="reset" type="button">⟲ RESET</button>
           <button id="pause" type="button">⏸ PAUZA</button>
           <button id="brk" type="button" title="BR – přerušení běžícího programu (IR5)">⏹ BR</button>
-          <button id="sound" type="button" class="act on" aria-pressed="true" title="Zapnout / vypnout zvuk">🔊 ZVUK</button>
+          <button id="sound" type="button" class="act" aria-pressed="true" title="Zapnout / vypnout zvuk">🔊 ZVUK</button>
         </div>
       </div>
 
@@ -454,25 +454,22 @@
   <script type="importmap">
   {
     "imports": {
-      "./src/iq151.js":           "./src/iq151.js?v=11",
+      "./src/iq151.js":           "./src/iq151.js?v=12",
       "./src/intel8080.js":       "./src/intel8080.js?v=8",
       "./src/i8259.js":           "./src/i8259.js?v=8",
       "./src/intel_hex.js":       "./src/intel_hex.js?v=12",
       "./src/iq151_program.js":   "./src/iq151_program.js?v=8",
       "./src/iq151_tape.js":      "./src/iq151_tape.js?v=12",
-      "./src/iq151_sound.js":     "./src/iq151_sound.js?v=8",
+      "./src/iq151_speaker.js":   "./src/iq151_speaker.js?v=1",
       "./src/iq151_video.js":     "./src/iq151_video.js?v=8",
-      "./src/iq151_keyboard.js":  "./src/iq151_keyboard.js?v=9",
-      "./src/iq151_char_map.js":  "./src/iq151_char_map.js?v=8",
+      "./src/iq151_keyboard.js":  "./src/iq151_keyboard.js?v=10",
       "./src/iq151_module.js":    "./src/iq151_module.js?v=8",
       "./src/iq151_grafik.js":    "./src/iq151_grafik.js?v=8",
       "./src/iq151_reader.js":    "./src/iq151_reader.js?v=1",
-      "./src/iq151_sdrom.js":     "./src/iq151_sdrom.js?v=2",
-      "./src/i8255.js":           "./src/i8255.js?v=2",
-      "./src/sd_card.js":         "./src/sd_card.js?v=1"
+      "./src/i8255.js":           "./src/i8255.js?v=2"
     }
   }
   </script>
-  <script type="module" src="./web.js?v=21"></script>
+  <script type="module" src="./web.js?v=22"></script>
 </body>
 </html>

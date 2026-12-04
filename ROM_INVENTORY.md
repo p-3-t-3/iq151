@@ -15,7 +15,6 @@ Extracted unmodified from user-supplied `emulator.jar`. SHA-256 allows integrity
 | modules | Pascal.rom | 16384 | `f3d21db1d7a0ae3eb3540539b2f50d8fe57654fa5250558bd30e7567af211ab4` |
 | modules | Pascal1.rom | 16384 | `bc3bd4f509c4d7d2bd111bb8753d6bec8333580f4735f79e7c7a31d54e9111a4` |
 | modules | a000.rom | 4096 | `cf73670669f84aafb3516e6fa553fd98d4f52076f9c5c247f29fbd7a7d54ed81` |
-| reference | __BLOADER.BAS | 2463 | `7bf8305e99d4ef368fb07bd3736a48ea39bc6949f78850b02a1c1c6cb31cf39b` |
 | roms | Monitor-cpm-030188.rom | 4096 | `dab84ac57a22278b265a8ace8a6c1032fe4f3621ab3886a1c461f309df0fed95` |
 | roms | Monitor-cpm-250987.rom | 4096 | `a5198147081bd9f48d568300d2e15f6d23c54312315b22bfed37620fa5c6ddc1` |
 | roms | Monitor-cpm-Variel.rom | 4096 | `33e8b145a02d3b64bb2c635fabdff8589df1df3f1d57ec92bf386e11060eac24` |

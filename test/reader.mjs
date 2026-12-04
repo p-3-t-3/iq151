@@ -4,7 +4,6 @@
 import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { IQ151 } from '../src/iq151.js';
-import { SdCard } from '../src/sd_card.js';
 
 const rd = p => new Uint8Array(fs.readFileSync(new URL(p, import.meta.url)));
 const screen = iq => Array.from({ length: 32 }, (_, r) =>
@@ -54,19 +53,6 @@ const run = (iq, ms, until = () => false) => { for (let t = 0; t < ms && !until(
   assert.equal(iq.ram[3], io, '(0003) vrácen, program ho nepoužil');
 }
 
-// --- s připojeným SD-ROM: po nahrání patří porty zase SD-ROM -----------------
-{
-  const iq = boot();
-  const sd = iq.attachSdRom(new SdCard());
-  let done = false;
-  iq.streamHex(rd('../programs/invaders.hex'), { onDone: () => { done = true; } });
-  assert.equal(iq.sdrom, sd);
-  run(iq, 20000, () => done);
-  assert.equal(done, true);
-  assert.equal(iq.reader, null);
-  assert.equal(iq.sdrom, sd, 'SD-ROM zůstal připojený');
-}
-
 // --- vložení hned po RESETu (?BIN= po přestavbě stroje): počká na start monitoru
 {
   const iq = boot({ grafik: true });
@@ -89,4 +75,4 @@ const run = (iq, ms, until = () => false) => { for (let t = 0; t < ms && !until(
   assert.equal(iq.readerBusy, false);
 }
 
-console.log('PASS: snímač STAPER — HEX přes zavaděč monitoru, vícestupňová Hlípa s titulkem, SD-ROM, RESET');
+console.log('PASS: snímač STAPER — HEX přes zavaděč monitoru, vícestupňová Hlípa s titulkem, RESET');
