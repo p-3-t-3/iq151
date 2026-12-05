@@ -22,6 +22,6 @@ Kontrolní součty obrazů ROM jsou v `ROM_INVENTORY.md`.
 - Rozložení klávesnice je odvozené z obsluhy klávesnice v monitoru (rutina `F8C9`, tabulka `F927`).
 - Java emulátor IQ 151 posloužil jen jako technická reference pro porovnání chování.
   Žádný jeho kód projekt neobsahuje.
-- Příspěvky Milana (joker07cz) z listopadu 2026 (zvuk reproduktoru, CTRL/AltGr, volba RAM, SD-ROM)
+- Příspěvky Milana (joker07cz) z listopadu 2026 (zvuk reproduktoru, CTRL/AltGr, volba RAM)
   byly 2026-12-04 nahrazeny vlastní implementací, protože nebylo jisté, zda nevycházejí z kódu pod
-  GPL. SD-ROM byl odstraněn. Jeho kód v projektu nezůstal, souhlas s licencí MIT dal i tak.
+  GPL. Jeho kód v projektu nezůstal, souhlas s licencí MIT dal i tak.
