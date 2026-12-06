@@ -1,7 +1,7 @@
 # IQ 151 — magnetofon a programy (HEX / BIN / HEXBIN)
 
 **Magnetofon** (`src/iq151_tape.js`): kazeta WAV nebo CSW (v1, v2 RLE / Z-RLE), uložení jako WAV 44,1 kHz.
-Zapojení podle JIQ151 a rutin monitoru: PC1 = motor, PC0 = data ven (klopný obvod 1 kHz, XOR s hodinami →
+Zapojení podle rutin monitoru (F538 / F56B): PC1 = motor, PC0 = data ven (klopný obvod 1 kHz, XOR s hodinami →
 dvoufázový kód, buňka 1 ms), PC7 = data z pásky, PC5 = hodiny 1 kHz (při běžícím motoru). Páska se posouvá
 jen při ▶ / ● a sepnutém motoru. Monitor po startu má IOBYTE 69h, takže **L** čte Intel HEX z pásky a po EOF
 záznamu s nenulovou adresou program spustí, **W od,do,start** zapisuje. Tlačítko ⏩ TURBO pouští emulaci,

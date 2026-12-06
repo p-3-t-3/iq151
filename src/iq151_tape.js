@@ -1,6 +1,6 @@
 // iq151_tape.js — magnetofon IQ 151
 //
-// Zapojení (podle JIQ151 a rutin monitoru F538 / F56B):
+// Zapojení (podle rutin monitoru F538 / F56B):
 //   PC1 výstup  — relé motoru magnetofonu (1 = běží)
 //   PC0 výstup  — data na pásku; do magnetofonu jde přes klopný obvod
 //                 taktovaný 1 kHz (vzestupná hrana), monitor proto čeká na PC5
@@ -280,7 +280,7 @@ export async function cswToTape(buf, clk) {
   }
   const last = edges.pop() ?? 0;           // po posledním pulzu už žádná hrana
   // Příznak počáteční polarity se nepoužije: Hexbin2WAV ho zapisuje 0, i když
-  // jeho WAV začíná vysokou úrovní, a JIQ151 ho také ignoruje (první pulz =
+  // jeho WAV začíná vysokou úrovní (první pulz =
   // vysoká úroveň). Dvoufázový kód na polaritě závisí, takže platí první pulz = 1.
   void flags;
   return { edges: Float64Array.from(edges), length: last, level0: 1 };
